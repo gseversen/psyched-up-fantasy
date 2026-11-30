@@ -53,4 +53,14 @@ In a git worktree, use the main checkout's venv: `/Users/gseversen/code/psyched-
 
 ## Git
 
-Do not commit unless Gunnar asks. This overrides the "commit the slice" step in the incremental-implementation skill.
+Gunnar has authorized agents working a task to commit and push **their own task branch** (`task/*`, `lane/*`) without asking each time:
+- Commit after each slice once that slice's tests pass. Message format: `Tn slice k: <imperative summary>`.
+- Push right after each commit: `git push -u origin <branch>`.
+
+Without Gunnar's explicit OK, never:
+- commit to `main`
+- push `main`
+- merge anything into `main`
+- force-push
+- rebase commits that are already pushed
+- delete a branch

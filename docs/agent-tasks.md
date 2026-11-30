@@ -104,7 +104,13 @@ When done: `git worktree remove ../psyched-backend` (after merging).
 - Existing code is the template. Before writing, name the analogous files you are copying patterns from. Routers stay thin (call one service, `commit()`, map errors); services hold logic and only `flush()`; Pydantic v2 schemas in `backend/schemas/`; domain errors via `LeagueError(status, detail)` for league/draft code, `ForeignKeyError` for ingestion.
 - Schema changes go in a new Alembic migration in `backend/alembic/versions/` (copy the style of `a7c3e91f4b2d_league_draft_state.py`) **and** in the SQLAlchemy models. Tests build tables with `Base.metadata.create_all`, so the models must be complete on their own.
 - Work in thin slices. Each new behavior gets **1 positive + 3 negative tests**.
-- Do not commit. At each slice boundary, stop and summarize what changed so Gunnar can review and commit.
+- At each slice boundary:
+  1. Run the slice's tests.
+  2. Commit on your task branch as `Tn slice k: <imperative summary>`.
+  3. Push with `git push -u origin <branch>`.
+  4. Stop and summarize what changed, including the commit sha.
+
+  Never commit to, push, or merge into `main`. Never force-push. Never rebase pushed commits.
 - No drive-by refactors outside the task. Don't add dependencies the task doesn't list; if you think one is needed, ask.
 - Test commands (Postgres must be running: `docker compose up -d`):
   - `backend/.venv/bin/python -m pytest backend/tests -q`
