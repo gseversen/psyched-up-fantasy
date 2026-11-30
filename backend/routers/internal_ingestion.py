@@ -10,6 +10,8 @@ from backend.schemas.ingestion import (
     EntryBatchUpsertRequest,
     EntryUpsertRequest,
     MeetEventsLookupResponse,
+    MeetUpsertRequest,
+    MeetUpsertResponse,
     ResultBatchUpsertRequest,
     ResultUpsertRequest,
     UpsertResponse,
@@ -21,6 +23,7 @@ from backend.services.ingestion_service import (
     lookup_meet_events,
     upsert_athlete,
     upsert_entry,
+    upsert_meet,
     upsert_result,
 )
 
@@ -97,6 +100,16 @@ async def handle_result_batch(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.detail
         )
+    await session.commit()
+    return result
+
+
+@router.post("/meets/upsert", response_model=MeetUpsertResponse)
+async def handle_meet_upsert(
+    payload: MeetUpsertRequest,
+    session: AsyncSession = Depends(get_session),
+) -> MeetUpsertResponse:
+    result = await upsert_meet(session, payload)
     await session.commit()
     return result
 
