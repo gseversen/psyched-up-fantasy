@@ -61,6 +61,15 @@ def _compute_source_hash(
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
+def _compute_entry_hash(
+    meet_id: int, event_number: int, first_name: str, last_name: str,
+    seed_time_cs: int | None,
+) -> str:
+    """Entry hash includes the seed time so a corrected psych sheet updates it."""
+    payload = f"entry:{meet_id}:{event_number}:{first_name.lower()}:{last_name.lower()}:{seed_time_cs}"
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
 async def _request_with_retry(
     client: httpx.AsyncClient,
     method: str,
@@ -281,7 +290,11 @@ async def ingest_pdf(
                     "athlete_id": athlete_id,
                     "seed_time_cs": row.seed_time_cs,
                     "entry_status": "entered",
-                    "source_hash": source_hash,
+                    "source_hash": _compute_entry_hash(
+                        resolved_meet_id, row.event_number,
+                        row.athlete_first_name, row.athlete_last_name,
+                        row.seed_time_cs,
+                    ),
                 })
 
             if row.final_time_cs is not None or row.result_status != "official":

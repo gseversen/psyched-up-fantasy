@@ -185,8 +185,8 @@ async def test_batch_payloads_have_correct_structure(first_run_transport):
 
 @pytest.mark.asyncio
 async def test_source_hash_is_stable():
-    """Same input produces same source_hash across runs."""
-    from workers.ingest_pdf import _compute_source_hash
+    """Same input produces same hashes across runs; a changed time changes them."""
+    from workers.ingest_pdf import _compute_entry_hash, _compute_source_hash
 
     h1 = _compute_source_hash(1, 1, "Caeleb", "Dressel", 1847, 1)
     h2 = _compute_source_hash(1, 1, "Caeleb", "Dressel", 1847, 1)
@@ -194,6 +194,41 @@ async def test_source_hash_is_stable():
 
     assert h1 == h2
     assert h1 != h3
+
+    e1 = _compute_entry_hash(1, 1, "Caeleb", "Dressel", 1860)
+    e2 = _compute_entry_hash(1, 1, "Caeleb", "Dressel", 1860)
+    e3 = _compute_entry_hash(1, 1, "Caeleb", "Dressel", 1870)
+
+    assert e1 == e2
+    assert e1 != e3
+
+
+@pytest.mark.asyncio
+async def test_changed_seed_changes_entry_hash_but_not_result_hash(monkeypatch):
+    def _row(seed_cs: int) -> ParsedRow:
+        return ParsedRow(
+            event_number=1, event_name="50 Yard Freestyle",
+            athlete_first_name="Caeleb", athlete_last_name="Dressel",
+            team="Florida", gender="M",
+            seed_time_cs=seed_cs, final_time_cs=1847, place=1,
+        )
+
+    async def _run(seed_cs: int) -> tuple[str, str]:
+        transport = FakeTransport(first_run=True)
+        monkeypatch.setattr("workers.ingest_pdf.parse_pdf_file", lambda path: [_row(seed_cs)])
+        await ingest_pdf(
+            pdf_path=FIXTURE_PATH, meet_id=1, api_base="http://test", api_key="test-key",
+            _client=httpx.AsyncClient(transport=transport),
+        )
+        entry = next(r[2] for r in transport.requests if "/entries/batch" in r[1])["entries"][0]
+        result = next(r[2] for r in transport.requests if "/results/batch" in r[1])["results"][0]
+        return entry["source_hash"], result["source_hash"]
+
+    entry_a, result_a = await _run(1860)
+    entry_b, result_b = await _run(1855)
+
+    assert entry_a != entry_b
+    assert result_a == result_b
 
 
 # --- Create mode (--meet-name) ---

@@ -3,11 +3,13 @@ import pytest_asyncio
 from datetime import date, datetime, timezone
 
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models.athlete import Athlete
 from backend.db.models.event import Event
 from backend.db.models.meet import Meet
+from backend.db.models.meet_entry import MeetEntry
 from backend.db.models.meet_event import MeetEvent
 
 API_KEY = "dev-ingest-key"
@@ -134,6 +136,29 @@ async def test_upsert_entry_different_hash_updates(
     assert resp2.status_code == 200
     assert resp2.json()["action"] == "updated"
     assert resp2.json()["id"] == resp1.json()["id"]
+
+
+@pytest.mark.asyncio
+async def test_batch_entry_changed_seed_updates(
+    client: AsyncClient, meet_event_and_athlete: tuple[int, int], session: AsyncSession
+):
+    me_id, ath_id = meet_event_and_athlete
+    entry = {
+        "meet_event_id": me_id, "athlete_id": ath_id,
+        "seed_time_cs": 9850, "entry_status": "entered", "source_hash": "seed_9850",
+    }
+    resp1 = await client.post("/internal/v1/entries/batch", headers=HEADERS, json={"entries": [entry]})
+    assert resp1.json()["created"] == 1
+
+    corrected = {**entry, "seed_time_cs": 9799, "source_hash": "seed_9799"}
+    resp2 = await client.post("/internal/v1/entries/batch", headers=HEADERS, json={"entries": [corrected]})
+    assert resp2.status_code == 200
+    assert resp2.json()["updated"] == 1
+
+    row = (await session.execute(
+        select(MeetEntry).where(MeetEntry.meet_event_id == me_id, MeetEntry.athlete_id == ath_id)
+    )).scalar_one()
+    assert row.seed_time_cs == 9799
 
 
 # --- Result batch test ---
