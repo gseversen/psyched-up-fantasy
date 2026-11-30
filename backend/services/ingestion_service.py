@@ -3,6 +3,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models.athlete import Athlete
+from backend.db.models.event import Event
+from backend.db.models.meet import Meet
 from backend.db.models.meet_entry import MeetEntry
 from backend.db.models.meet_event import MeetEvent
 from backend.db.models.result import Result
@@ -14,6 +16,8 @@ from backend.schemas.ingestion import (
     EntryUpsertRequest,
     MeetEventMapping,
     MeetEventsLookupResponse,
+    MeetUpsertRequest,
+    MeetUpsertResponse,
     ResultBatchUpsertRequest,
     ResultUpsertRequest,
     UpsertAction,
@@ -203,3 +207,68 @@ async def lookup_meet_events(
         for row in result.all()
     ]
     return MeetEventsLookupResponse(meet_id=meet_id, events=mappings)
+
+
+async def upsert_meet(
+    session: AsyncSession, payload: MeetUpsertRequest
+) -> MeetUpsertResponse:
+    result = await session.execute(select(Meet).where(Meet.name == payload.name))
+    meet = result.scalar_one_or_none()
+    created = meet is None
+    if meet is None:
+        meet = Meet(
+            name=payload.name,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+        )
+        session.add(meet)
+        await session.flush()
+
+    result = await session.execute(
+        select(Event)
+        .where(
+            Event.gender == payload.gender,
+            Event.name.in_([ev.name for ev in payload.events]),
+        )
+        .order_by(Event.id)
+    )
+    events_by_name: dict[str, Event] = {}
+    for event in result.scalars():
+        events_by_name.setdefault(event.name, event)
+
+    for ev in payload.events:
+        if ev.name not in events_by_name:
+            event = Event(
+                name=ev.name,
+                stroke=ev.stroke.value,
+                distance=ev.distance,
+                gender=payload.gender,
+            )
+            session.add(event)
+            events_by_name[ev.name] = event
+    await session.flush()
+
+    result = await session.execute(
+        select(MeetEvent).where(MeetEvent.meet_id == meet.id)
+    )
+    meet_events_by_number = {me.event_number: me for me in result.scalars()}
+
+    for ev in payload.events:
+        if ev.event_number not in meet_events_by_number:
+            meet_event = MeetEvent(
+                meet_id=meet.id,
+                event_id=events_by_name[ev.name].id,
+                event_number=ev.event_number,
+            )
+            session.add(meet_event)
+            meet_events_by_number[ev.event_number] = meet_event
+    await session.flush()
+
+    mappings = [
+        MeetEventMapping(
+            event_number=ev.event_number,
+            meet_event_id=meet_events_by_number[ev.event_number].id,
+        )
+        for ev in payload.events
+    ]
+    return MeetUpsertResponse(meet_id=meet.id, created=created, events=mappings)

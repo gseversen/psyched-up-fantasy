@@ -48,8 +48,7 @@ async def test_missing_api_key_returns_401(client: AsyncClient):
         "first_name": "Test", "last_name": "Swimmer",
         "gender": "M", "team_display": "Test U", "team_key": "TST",
     })
-    # FastAPI returns 422 for missing required header
-    assert resp.status_code in (401, 422)
+    assert resp.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -218,4 +217,82 @@ async def test_negative_time_returns_422(
         "source_hash": "neg_hash",
     }
     resp = await client.post("/internal/v1/entries/upsert", headers=HEADERS, json=payload)
+    assert resp.status_code == 422
+
+
+# --- Meet upsert tests ---
+
+
+MEET_UPSERT_PAYLOAD = {
+    "name": "Meet Upsert Test Meet",
+    "gender": "M",
+    "start_date": "2026-03-25",
+    "end_date": "2026-03-28",
+    "events": [
+        {"event_number": 1, "name": "1650 Freestyle", "stroke": "freestyle", "distance": 1650},
+        {"event_number": 5, "name": "400 Individual Medley", "stroke": "IM", "distance": 400},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_upsert_meet_creates_meet_and_events(
+    client: AsyncClient, session: AsyncSession
+):
+    resp = await client.post(
+        "/internal/v1/meets/upsert", headers=HEADERS, json=MEET_UPSERT_PAYLOAD
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["created"] is True
+    assert [ev["event_number"] for ev in data["events"]] == [1, 5]
+
+    meet = await session.get(Meet, data["meet_id"])
+    assert meet is not None
+    assert meet.start_date == date(2026, 3, 25)
+    me = await session.get(MeetEvent, data["events"][1]["meet_event_id"])
+    assert me.meet_id == data["meet_id"]
+    event = await session.get(Event, me.event_id)
+    assert (event.name, event.stroke, event.distance, event.gender) == (
+        "400 Individual Medley", "IM", 400, "M",
+    )
+
+
+@pytest.mark.asyncio
+async def test_upsert_meet_is_idempotent(client: AsyncClient):
+    resp1 = await client.post(
+        "/internal/v1/meets/upsert", headers=HEADERS, json=MEET_UPSERT_PAYLOAD
+    )
+    resp2 = await client.post(
+        "/internal/v1/meets/upsert", headers=HEADERS, json=MEET_UPSERT_PAYLOAD
+    )
+    assert resp2.status_code == 200
+    data1, data2 = resp1.json(), resp2.json()
+    assert data2["created"] is False
+    assert data2["meet_id"] == data1["meet_id"]
+    assert data2["events"] == data1["events"]
+
+
+@pytest.mark.asyncio
+async def test_upsert_meet_bad_gender_returns_422(client: AsyncClient):
+    payload = {**MEET_UPSERT_PAYLOAD, "gender": "X"}
+    resp = await client.post("/internal/v1/meets/upsert", headers=HEADERS, json=payload)
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_upsert_meet_missing_api_key_returns_401(client: AsyncClient):
+    resp = await client.post("/internal/v1/meets/upsert", json=MEET_UPSERT_PAYLOAD)
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_upsert_meet_bad_stroke_returns_422(client: AsyncClient):
+    payload = {
+        **MEET_UPSERT_PAYLOAD,
+        "events": [
+            {"event_number": 2, "name": "200 Medley Relay", "stroke": "medley", "distance": 200},
+        ],
+    }
+    resp = await client.post("/internal/v1/meets/upsert", headers=HEADERS, json=payload)
     assert resp.status_code == 422

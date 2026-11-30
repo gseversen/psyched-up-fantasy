@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import StrEnum
 from typing import Annotated
 
@@ -23,6 +23,14 @@ class SourceType(StrEnum):
     PDF = "pdf"
     HTML = "html"
     SD3 = "sd3"
+
+
+class Stroke(StrEnum):
+    FREESTYLE = "freestyle"
+    BACKSTROKE = "backstroke"
+    BREASTSTROKE = "breaststroke"
+    BUTTERFLY = "butterfly"
+    IM = "IM"
 
 
 class UpsertAction(StrEnum):
@@ -153,4 +161,28 @@ class MeetEventMapping(BaseModel):
 
 class MeetEventsLookupResponse(BaseModel):
     meet_id: int
+    events: list[MeetEventMapping]
+
+
+# --- Meet Upsert ---
+
+
+class MeetEventUpsert(BaseModel):
+    event_number: Annotated[int, Field(ge=1)]
+    name: Annotated[str, Field(min_length=1, max_length=128)]
+    stroke: Stroke
+    distance: Annotated[int, Field(ge=1)]
+
+
+class MeetUpsertRequest(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=256)]
+    gender: Annotated[str, Field(pattern=r"^[MF]$")]
+    start_date: date
+    end_date: date | None = None
+    events: Annotated[list[MeetEventUpsert], Field(min_length=1)]
+
+
+class MeetUpsertResponse(BaseModel):
+    meet_id: int
+    created: bool
     events: list[MeetEventMapping]
