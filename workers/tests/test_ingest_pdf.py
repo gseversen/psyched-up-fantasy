@@ -7,12 +7,14 @@ Tests the full worker flow with mocked HTTP responses to verify:
 """
 
 import json
+from datetime import date
 from pathlib import Path
 
 import httpx
 import pytest
 
-from workers.ingest_pdf import ingest_pdf
+from workers.ingest_pdf import ingest_pdf, parse_args
+from workers.parsers.models import ParsedRow
 
 FIXTURE_PATH = Path(__file__).parent.parent / "fixtures" / "sample.pdf"
 
@@ -46,6 +48,16 @@ class FakeTransport(httpx.AsyncBaseTransport):
             body = json.loads(request.content)
 
         self.requests.append((method, url, body))
+
+        if "/meets/upsert" in url and method == "POST":
+            return httpx.Response(200, json={
+                "meet_id": 7,
+                "created": self._first_run,
+                "events": [
+                    {"event_number": ev["event_number"], "meet_event_id": 700 + ev["event_number"]}
+                    for ev in body["events"]
+                ],
+            })
 
         if "/meets/" in url and "/events" in url and method == "GET":
             return httpx.Response(200, json=MEET_EVENTS_RESPONSE)
@@ -182,3 +194,123 @@ async def test_source_hash_is_stable():
 
     assert h1 == h2
     assert h1 != h3
+
+
+# --- Create mode (--meet-name) ---
+
+
+def _psych_row(event_number: int, event_name: str, last: str, seed_cs: int, gender: str = "M") -> ParsedRow:
+    return ParsedRow(
+        event_number=event_number,
+        event_name=event_name,
+        athlete_first_name="Test",
+        athlete_last_name=last,
+        team="Air Force (M)",
+        gender=gender,
+        seed_time_cs=seed_cs,
+    )
+
+
+PSYCH_ROWS = [
+    _psych_row(1, "1650 Freestyle", "Alpha", 87000),
+    _psych_row(1, "1650 Freestyle", "Bravo", 87100),
+    _psych_row(5, "400 Individual Medley", "Alpha", 22000),
+]
+
+
+async def _ingest_create(monkeypatch, transport, rows):
+    monkeypatch.setattr("workers.ingest_pdf.parse_pdf_file", lambda path: rows)
+    client = httpx.AsyncClient(transport=transport)
+    return await ingest_pdf(
+        pdf_path=FIXTURE_PATH,
+        meet_id=None,
+        api_base="http://test",
+        api_key="test-key",
+        meet_name="Test Meet",
+        start_date=date(2026, 3, 25),
+        end_date=date(2026, 3, 28),
+        _client=client,
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_mode_upserts_meet_and_uses_its_mapping(monkeypatch, first_run_transport):
+    summary = await _ingest_create(monkeypatch, first_run_transport, PSYCH_ROWS)
+
+    upserts = [r for r in first_run_transport.requests if "/meets/upsert" in r[1]]
+    assert len(upserts) == 1
+    body = upserts[0][2]
+    assert body["name"] == "Test Meet"
+    assert body["gender"] == "M"
+    assert body["start_date"] == "2026-03-25"
+    assert body["events"] == [
+        {"event_number": 1, "name": "1650 Freestyle", "stroke": "freestyle", "distance": 1650},
+        {"event_number": 5, "name": "400 Individual Medley", "stroke": "IM", "distance": 400},
+    ]
+    assert not [r for r in first_run_transport.requests if r[0] == "GET"]
+
+    entries = [e for r in first_run_transport.requests if "/entries/batch" in r[1] for e in r[2]["entries"]]
+    assert {e["meet_event_id"] for e in entries} == {701, 705}
+
+    athlete = next(r[2] for r in first_run_transport.requests if "/athletes/upsert" in r[1])
+    assert athlete["team_key"] == "AIRFORCE"
+    assert athlete["team_display"] == "Air Force"
+
+    assert summary["meet_id"] == 7
+    assert summary["meet_created"] == 1
+    assert summary["entries_created"] == 3
+
+
+@pytest.mark.asyncio
+async def test_create_mode_mixed_genders_aborts(monkeypatch, first_run_transport):
+    rows = PSYCH_ROWS + [_psych_row(1, "1650 Freestyle", "Charlie", 90000, gender="F")]
+    summary = await _ingest_create(monkeypatch, first_run_transport, rows)
+
+    assert first_run_transport.requests == []
+    assert summary["entries"] == 0
+
+
+@pytest.mark.asyncio
+async def test_create_mode_skips_unknown_stroke(monkeypatch, first_run_transport):
+    rows = PSYCH_ROWS + [_psych_row(2, "200 Medley Relay", "Delta", 8000)]
+    summary = await _ingest_create(monkeypatch, first_run_transport, rows)
+
+    body = next(r[2] for r in first_run_transport.requests if "/meets/upsert" in r[1])
+    assert [ev["event_number"] for ev in body["events"]] == [1, 5]
+    assert summary["skipped_no_event"] == 1
+    assert summary["entries_created"] == 3
+
+
+@pytest.mark.asyncio
+async def test_create_mode_rerun_reports_not_created(monkeypatch, second_run_transport):
+    summary = await _ingest_create(monkeypatch, second_run_transport, PSYCH_ROWS)
+
+    assert summary["meet_created"] == 0
+    assert summary["entries_unchanged"] == 3
+
+
+class TestParseArgs:
+    def test_meet_name_with_dates(self):
+        args = parse_args([
+            "--pdf", "x.pdf", "--meet-name", "M", "--start-date", "2026-03-25", "--end-date", "2026-03-28",
+        ])
+        assert args.meet_name == "M"
+        assert args.meet_id is None
+        assert args.start_date == date(2026, 3, 25)
+        assert args.end_date == date(2026, 3, 28)
+
+    def test_requires_meet_name_or_id(self):
+        with pytest.raises(SystemExit):
+            parse_args(["--pdf", "x.pdf"])
+
+    def test_rejects_both_meet_name_and_id(self):
+        with pytest.raises(SystemExit):
+            parse_args(["--pdf", "x.pdf", "--meet-id", "1", "--meet-name", "M", "--start-date", "2026-03-25"])
+
+    def test_meet_name_requires_start_date(self):
+        with pytest.raises(SystemExit):
+            parse_args(["--pdf", "x.pdf", "--meet-name", "M"])
+
+    def test_bad_date_rejected(self):
+        with pytest.raises(SystemExit):
+            parse_args(["--pdf", "x.pdf", "--meet-name", "M", "--start-date", "March 25"])
