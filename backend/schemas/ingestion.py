@@ -144,11 +144,17 @@ class ResultBatchUpsertRequest(BaseModel):
     results: Annotated[list[ResultUpsertRequest], Field(min_length=1, max_length=500)]
 
 
+class BatchRowError(BaseModel):
+    index: int
+    detail: str
+
+
 class BatchUpsertResponse(BaseModel):
     created: int
     updated: int
     unchanged: int
     total: int
+    errors: list[BatchRowError] = []
 
 
 # --- Meet Events Lookup ---

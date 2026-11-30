@@ -3,11 +3,13 @@ import pytest_asyncio
 from datetime import date, datetime, timezone
 
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models.athlete import Athlete
 from backend.db.models.event import Event
 from backend.db.models.meet import Meet
+from backend.db.models.meet_entry import MeetEntry
 from backend.db.models.meet_event import MeetEvent
 
 API_KEY = "dev-ingest-key"
@@ -134,6 +136,29 @@ async def test_upsert_entry_different_hash_updates(
     assert resp2.status_code == 200
     assert resp2.json()["action"] == "updated"
     assert resp2.json()["id"] == resp1.json()["id"]
+
+
+@pytest.mark.asyncio
+async def test_batch_entry_changed_seed_updates(
+    client: AsyncClient, meet_event_and_athlete: tuple[int, int], session: AsyncSession
+):
+    me_id, ath_id = meet_event_and_athlete
+    entry = {
+        "meet_event_id": me_id, "athlete_id": ath_id,
+        "seed_time_cs": 9850, "entry_status": "entered", "source_hash": "seed_9850",
+    }
+    resp1 = await client.post("/internal/v1/entries/batch", headers=HEADERS, json={"entries": [entry]})
+    assert resp1.json()["created"] == 1
+
+    corrected = {**entry, "seed_time_cs": 9799, "source_hash": "seed_9799"}
+    resp2 = await client.post("/internal/v1/entries/batch", headers=HEADERS, json={"entries": [corrected]})
+    assert resp2.status_code == 200
+    assert resp2.json()["updated"] == 1
+
+    row = (await session.execute(
+        select(MeetEntry).where(MeetEntry.meet_event_id == me_id, MeetEntry.athlete_id == ath_id)
+    )).scalar_one()
+    assert row.seed_time_cs == 9799
 
 
 # --- Result batch test ---
@@ -295,4 +320,115 @@ async def test_upsert_meet_bad_stroke_returns_422(client: AsyncClient):
         ],
     }
     resp = await client.post("/internal/v1/meets/upsert", headers=HEADERS, json=payload)
+    assert resp.status_code == 422
+
+
+# --- Partial batch failure tests ---
+
+
+def _entry(me_id: int, ath_id: int, source_hash: str) -> dict:
+    return {
+        "meet_event_id": me_id, "athlete_id": ath_id,
+        "seed_time_cs": 9850, "entry_status": "entered", "source_hash": source_hash,
+    }
+
+
+def _result(me_id: int, ath_id: int, source_hash: str) -> dict:
+    return {
+        "meet_event_id": me_id, "athlete_id": ath_id,
+        "final_time_cs": 9712, "place": 1,
+        "result_status": "official", "source_type": "pdf",
+        "source_uri": "s3://results/im200.pdf", "source_hash": source_hash,
+    }
+
+
+async def _entry_count(session: AsyncSession, me_id: int) -> int:
+    rows = await session.execute(select(MeetEntry.id).where(MeetEntry.meet_event_id == me_id))
+    return len(rows.all())
+
+
+@pytest.mark.asyncio
+async def test_entry_batch_applies_good_rows_and_reports_bad_fk(
+    client: AsyncClient, meet_event_and_athlete: tuple[int, int], session: AsyncSession
+):
+    me_id, ath_id = meet_event_and_athlete
+    ath2 = Athlete(
+        first_name="Ryan", last_name="Murphy", gender="M",
+        team_display="Cal", team_key="CALIFORNIA",
+    )
+    session.add(ath2)
+    await session.flush()
+
+    payload = {"entries": [
+        _entry(me_id, ath_id, "p_a"),
+        _entry(999_999_999, ath_id, "p_bad"),
+        _entry(me_id, ath2.id, "p_b"),
+    ]}
+    resp = await client.post("/internal/v1/entries/batch", headers=HEADERS, json=payload)
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["created"] == 2
+    assert data["total"] == 3
+    assert [e["index"] for e in data["errors"]] == [1]
+    assert "meet_event_id=999999999" in data["errors"][0]["detail"]
+    assert await _entry_count(session, me_id) == 2
+
+
+@pytest.mark.asyncio
+async def test_entry_batch_all_bad_creates_nothing(
+    client: AsyncClient, meet_event_and_athlete: tuple[int, int], session: AsyncSession
+):
+    me_id, ath_id = meet_event_and_athlete
+    payload = {"entries": [
+        _entry(999_999_998, ath_id, "ab_1"),
+        _entry(999_999_999, ath_id, "ab_2"),
+    ]}
+    resp = await client.post("/internal/v1/entries/batch", headers=HEADERS, json=payload)
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["created"] == 0
+    assert [e["index"] for e in data["errors"]] == [0, 1]
+    assert await _entry_count(session, me_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_entry_batch_reports_unknown_athlete(
+    client: AsyncClient, meet_event_and_athlete: tuple[int, int]
+):
+    me_id, _ = meet_event_and_athlete
+    payload = {"entries": [_entry(me_id, 999_999_999, "ua_1")]}
+    resp = await client.post("/internal/v1/entries/batch", headers=HEADERS, json=payload)
+
+    assert resp.status_code == 200
+    assert resp.json()["errors"] == [
+        {"index": 0, "detail": "athlete_id=999999999 does not exist"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_result_batch_applies_good_rows_and_reports_bad_fk(
+    client: AsyncClient, meet_event_and_athlete: tuple[int, int]
+):
+    me_id, ath_id = meet_event_and_athlete
+    payload = {"results": [
+        _result(999_999_999, ath_id, "r_bad"),
+        _result(me_id, ath_id, "r_good"),
+    ]}
+    resp = await client.post("/internal/v1/results/batch", headers=HEADERS, json=payload)
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["created"] == 1
+    assert [e["index"] for e in data["errors"]] == [0]
+
+
+@pytest.mark.asyncio
+async def test_entry_batch_invalid_payload_still_422(
+    client: AsyncClient, meet_event_and_athlete: tuple[int, int]
+):
+    me_id, ath_id = meet_event_and_athlete
+    bad = {**_entry(me_id, ath_id, "inv"), "entry_status": "bogus"}
+    resp = await client.post("/internal/v1/entries/batch", headers=HEADERS, json={"entries": [bad]})
     assert resp.status_code == 422

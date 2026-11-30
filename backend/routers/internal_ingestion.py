@@ -64,12 +64,7 @@ async def handle_entry_batch(
     payload: EntryBatchUpsertRequest,
     session: AsyncSession = Depends(get_session),
 ) -> BatchUpsertResponse:
-    try:
-        result = await batch_upsert_entries(session, payload)
-    except ForeignKeyError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.detail
-        )
+    result = await batch_upsert_entries(session, payload)
     await session.commit()
     return result
 
@@ -94,12 +89,7 @@ async def handle_result_batch(
     payload: ResultBatchUpsertRequest,
     session: AsyncSession = Depends(get_session),
 ) -> BatchUpsertResponse:
-    try:
-        result = await batch_upsert_results(session, payload)
-    except ForeignKeyError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=e.detail
-        )
+    result = await batch_upsert_results(session, payload)
     await session.commit()
     return result
 
