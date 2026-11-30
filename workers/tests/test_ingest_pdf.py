@@ -27,8 +27,14 @@ MEET_EVENTS_RESPONSE = {
 }
 
 
-def _make_batch_response(total: int, created: int = 0, updated: int = 0, unchanged: int = 0):
-    return {"total": total, "created": created, "updated": updated, "unchanged": unchanged}
+def _make_batch_response(
+    total: int, created: int = 0, updated: int = 0, unchanged: int = 0,
+    errors: list[dict] | None = None,
+):
+    return {
+        "total": total, "created": created, "updated": updated, "unchanged": unchanged,
+        "errors": errors or [],
+    }
 
 
 class FakeTransport(httpx.AsyncBaseTransport):
@@ -349,3 +355,88 @@ class TestParseArgs:
     def test_bad_date_rejected(self):
         with pytest.raises(SystemExit):
             parse_args(["--pdf", "x.pdf", "--meet-name", "M", "--start-date", "March 25"])
+
+
+# --- Partial batch failure ---
+
+
+class RejectingTransport(FakeTransport):
+    """Rejects the first entry batch with 422 and reports one row error in the next."""
+
+    def __init__(self):
+        super().__init__(first_run=True)
+        self.entry_batches = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if "/entries/batch" not in str(request.url):
+            return await super().handle_async_request(request)
+        body = json.loads(request.content)
+        self.requests.append((request.method, str(request.url), body))
+        self.entry_batches += 1
+        total = len(body["entries"])
+        if self.entry_batches == 1:
+            return httpx.Response(422, json={"detail": "bad batch"})
+        return httpx.Response(200, json=_make_batch_response(
+            total, created=total - 1,
+            errors=[{"index": 0, "detail": "meet_event_id=1 does not exist"}],
+        ))
+
+
+def _many_rows(n: int) -> list[ParsedRow]:
+    return [_psych_row(1, "1650 Freestyle", f"Swimmer{i}", 87000 + i) for i in range(n)]
+
+
+@pytest.mark.asyncio
+async def test_rejected_batch_is_skipped_and_later_batches_sent(monkeypatch):
+    transport = RejectingTransport()
+    monkeypatch.setattr("workers.ingest_pdf.parse_pdf_file", lambda path: _many_rows(150))
+    summary = await ingest_pdf(
+        pdf_path=FIXTURE_PATH, meet_id=1, api_base="http://test", api_key="test-key",
+        _client=httpx.AsyncClient(transport=transport),
+    )
+
+    assert transport.entry_batches == 2
+    assert summary["entries_created"] == 49
+    assert summary["entries_errors"] == 100 + 1
+
+
+@pytest.mark.asyncio
+async def test_row_errors_counted_without_crash(monkeypatch):
+    transport = RejectingTransport()
+    transport.entry_batches = 1  # skip the 422 path
+    monkeypatch.setattr("workers.ingest_pdf.parse_pdf_file", lambda path: _many_rows(3))
+    summary = await ingest_pdf(
+        pdf_path=FIXTURE_PATH, meet_id=1, api_base="http://test", api_key="test-key",
+        _client=httpx.AsyncClient(transport=transport),
+    )
+
+    assert summary["entries_created"] == 2
+    assert summary["entries_errors"] == 1
+
+
+@pytest.mark.asyncio
+async def test_clean_run_reports_zero_errors(first_run_transport):
+    summary = await ingest_pdf(
+        pdf_path=FIXTURE_PATH, meet_id=1, api_base="http://test", api_key="test-key",
+        _client=httpx.AsyncClient(transport=first_run_transport),
+    )
+
+    assert summary["entries_errors"] == 0
+    assert summary["results_errors"] == 0
+
+
+@pytest.mark.asyncio
+async def test_server_error_still_raises_after_retries(monkeypatch):
+    class ServerErrorTransport(FakeTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if "/entries/batch" in str(request.url):
+                return httpx.Response(503)
+            return await super().handle_async_request(request)
+
+    monkeypatch.setattr("workers.ingest_pdf.BACKOFF_BASE", 0)
+    monkeypatch.setattr("workers.ingest_pdf.parse_pdf_file", lambda path: _many_rows(1))
+    with pytest.raises(RuntimeError, match="retries exhausted"):
+        await ingest_pdf(
+            pdf_path=FIXTURE_PATH, meet_id=1, api_base="http://test", api_key="test-key",
+            _client=httpx.AsyncClient(transport=ServerErrorTransport()),
+        )

@@ -309,7 +309,7 @@ async def ingest_pdf(
                     "source_hash": source_hash,
                 })
 
-        entry_counts = {"created": 0, "updated": 0, "unchanged": 0}
+        entry_counts = {"created": 0, "updated": 0, "unchanged": 0, "errors": 0}
         for i in range(0, len(entry_payloads), BATCH_SIZE):
             batch = entry_payloads[i : i + BATCH_SIZE]
             resp = await _request_with_retry(
@@ -317,12 +317,24 @@ async def ingest_pdf(
                 f"{api_base}/internal/v1/entries/batch",
                 json={"entries": batch},
             )
+            if resp.is_client_error:
+                logger.error(
+                    "Entry batch at offset %d rejected (%d), skipping %d rows: %s",
+                    i, resp.status_code, len(batch), resp.text[:500],
+                )
+                entry_counts["errors"] += len(batch)
+                continue
             resp.raise_for_status()
             data = resp.json()
-            for key in entry_counts:
+            for key in ("created", "updated", "unchanged"):
                 entry_counts[key] += data[key]
+            for err in data["errors"]:
+                logger.warning(
+                    "Entry row %d failed: %s", i + err["index"], err["detail"]
+                )
+            entry_counts["errors"] += len(data["errors"])
 
-        result_counts = {"created": 0, "updated": 0, "unchanged": 0}
+        result_counts = {"created": 0, "updated": 0, "unchanged": 0, "errors": 0}
         for i in range(0, len(result_payloads), BATCH_SIZE):
             batch = result_payloads[i : i + BATCH_SIZE]
             resp = await _request_with_retry(
@@ -330,10 +342,22 @@ async def ingest_pdf(
                 f"{api_base}/internal/v1/results/batch",
                 json={"results": batch},
             )
+            if resp.is_client_error:
+                logger.error(
+                    "Result batch at offset %d rejected (%d), skipping %d rows: %s",
+                    i, resp.status_code, len(batch), resp.text[:500],
+                )
+                result_counts["errors"] += len(batch)
+                continue
             resp.raise_for_status()
             data = resp.json()
-            for key in result_counts:
+            for key in ("created", "updated", "unchanged"):
                 result_counts[key] += data[key]
+            for err in data["errors"]:
+                logger.warning(
+                    "Result row %d failed: %s", i + err["index"], err["detail"]
+                )
+            result_counts["errors"] += len(data["errors"])
 
         return {
             **meet_info,
@@ -343,9 +367,11 @@ async def ingest_pdf(
             "entries_created": entry_counts["created"],
             "entries_updated": entry_counts["updated"],
             "entries_unchanged": entry_counts["unchanged"],
+            "entries_errors": entry_counts["errors"],
             "results_created": result_counts["created"],
             "results_updated": result_counts["updated"],
             "results_unchanged": result_counts["unchanged"],
+            "results_errors": result_counts["errors"],
         }
 
     if _client is not None:

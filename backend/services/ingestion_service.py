@@ -11,6 +11,7 @@ from backend.db.models.result import Result
 from backend.schemas.ingestion import (
     AthleteUpsertRequest,
     AthleteUpsertResponse,
+    BatchRowError,
     BatchUpsertResponse,
     EntryBatchUpsertRequest,
     EntryUpsertRequest,
@@ -166,8 +167,14 @@ async def batch_upsert_entries(
     session: AsyncSession, payload: EntryBatchUpsertRequest
 ) -> BatchUpsertResponse:
     counts = {UpsertAction.CREATED: 0, UpsertAction.UPDATED: 0, UpsertAction.UNCHANGED: 0}
-    for entry_req in payload.entries:
-        resp = await upsert_entry(session, entry_req)
+    errors: list[BatchRowError] = []
+    for index, entry_req in enumerate(payload.entries):
+        try:
+            async with session.begin_nested():
+                resp = await upsert_entry(session, entry_req)
+        except ForeignKeyError as e:
+            errors.append(BatchRowError(index=index, detail=e.detail))
+            continue
         counts[resp.action] += 1
     await session.flush()
     return BatchUpsertResponse(
@@ -175,6 +182,7 @@ async def batch_upsert_entries(
         updated=counts[UpsertAction.UPDATED],
         unchanged=counts[UpsertAction.UNCHANGED],
         total=len(payload.entries),
+        errors=errors,
     )
 
 
@@ -182,8 +190,14 @@ async def batch_upsert_results(
     session: AsyncSession, payload: ResultBatchUpsertRequest
 ) -> BatchUpsertResponse:
     counts = {UpsertAction.CREATED: 0, UpsertAction.UPDATED: 0, UpsertAction.UNCHANGED: 0}
-    for result_req in payload.results:
-        resp = await upsert_result(session, result_req)
+    errors: list[BatchRowError] = []
+    for index, result_req in enumerate(payload.results):
+        try:
+            async with session.begin_nested():
+                resp = await upsert_result(session, result_req)
+        except ForeignKeyError as e:
+            errors.append(BatchRowError(index=index, detail=e.detail))
+            continue
         counts[resp.action] += 1
     await session.flush()
     return BatchUpsertResponse(
@@ -191,6 +205,7 @@ async def batch_upsert_results(
         updated=counts[UpsertAction.UPDATED],
         unchanged=counts[UpsertAction.UNCHANGED],
         total=len(payload.results),
+        errors=errors,
     )
 
 
