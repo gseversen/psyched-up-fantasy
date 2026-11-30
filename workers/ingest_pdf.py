@@ -27,6 +27,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -103,7 +104,7 @@ async def _upsert_athlete(
         "first_name": row.athlete_first_name,
         "last_name": row.athlete_last_name,
         "gender": row.gender,
-        "team_display": row.team,
+        "team_display": team_display(row.team),
         "team_key": team_key,
     }
     resp = await _request_with_retry(
@@ -113,9 +114,24 @@ async def _upsert_athlete(
     return resp.json()["id"]
 
 
-def _derive_team_key(team_display: str) -> str:
-    """Normalize team name to a short key for matching."""
-    return team_display.strip().upper().replace(" ", "")[:12]
+GENDER_SUFFIX_RE = re.compile(r"\s*\((?:M|W)\)\s*$")
+NON_ALNUM_RE = re.compile(r"[^A-Z0-9]")
+
+# Normalized spelling variant -> canonical team_key.
+TEAM_KEY_ALIASES: dict[str, str] = {
+    "USC": "SOUTHERNCALI",
+}
+
+
+def team_display(team: str) -> str:
+    """Printed team name without the (M)/(W) suffix."""
+    return GENDER_SUFFIX_RE.sub("", team).strip()
+
+
+def derive_team_key(team: str) -> str:
+    """Normalize a printed team name to a stable key: `Arizona St` -> `ARIZONAST`."""
+    key = NON_ALNUM_RE.sub("", team_display(team).upper())
+    return TEAM_KEY_ALIASES.get(key, key)
 
 
 async def ingest_pdf(
@@ -157,7 +173,7 @@ async def ingest_pdf(
                 skipped_no_event += 1
                 continue
 
-            team_key = _derive_team_key(row.team)
+            team_key = derive_team_key(row.team)
             cache_key = (
                 row.athlete_first_name.lower(),
                 row.athlete_last_name.lower(),

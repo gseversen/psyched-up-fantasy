@@ -77,7 +77,19 @@ def parse_psych_sheet(pdf_path: Path) -> list[ParsedRow]:
     Returns ParsedRow objects with seed_time_cs populated (no final_time_cs
     since psych sheets only have seed times, not results).
     """
-    lines = _extract_columns(pdf_path)
+    rows = parse_psych_sheet_lines(_extract_columns(pdf_path))
+    logger.info("Parsed %d psych sheet entries from %s", len(rows), pdf_path)
+    return rows
+
+
+def _normalize_name(name: str) -> str:
+    """Title-case names printed in ALL CAPS; keep mixed-case names as printed."""
+    name = name.strip()
+    return name.title() if name.isupper() else name
+
+
+def parse_psych_sheet_lines(lines: list[str]) -> list[ParsedRow]:
+    """Parse extracted psych sheet text lines into entry rows."""
     rows: list[ParsedRow] = []
 
     current_event_number: int | None = None
@@ -118,8 +130,8 @@ def parse_psych_sheet(pdf_path: Path) -> list[ParsedRow]:
             row = ParsedRow(
                 event_number=current_event_number,
                 event_name=current_event_name,  # type: ignore[arg-type]
-                athlete_first_name=first_name.strip(),
-                athlete_last_name=last_name.strip(),
+                athlete_first_name=_normalize_name(first_name),
+                athlete_last_name=_normalize_name(last_name),
                 team=team.strip(),
                 gender=current_gender,  # type: ignore[arg-type]
                 seed_time_cs=seed_cs,
@@ -132,5 +144,4 @@ def parse_psych_sheet(pdf_path: Path) -> list[ParsedRow]:
             logger.warning("Malformed row at line %d: %s — %r", line_num, exc, line[:80])
             continue
 
-    logger.info("Parsed %d psych sheet entries from %s", len(rows), pdf_path)
     return rows
