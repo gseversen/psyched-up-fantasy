@@ -3,7 +3,7 @@
 import pytest
 
 from workers.ingest_pdf import derive_team_key, team_display
-from workers.parsers.ncaa_psych_sheet import parse_psych_sheet_lines
+from workers.parsers.ncaa_psych_sheet import parse_event_name, parse_psych_sheet_lines
 
 
 class TestDeriveTeamKey:
@@ -69,3 +69,32 @@ class TestNameCasing:
 
     def test_row_before_header_ignored(self):
         assert parse_psych_sheet_lines(["2 JAOUADI, Ahmed FR Florida QS 14:25.14"]) == []
+
+
+class TestParseEventName:
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("1650 Freestyle", (1650, "freestyle")),
+            ("400 Individual Medley", (400, "IM")),
+            ("100 Yard Butterfly", (100, "butterfly")),
+            ("200 IM", (200, "IM")),
+            ("100 Backstroke", (100, "backstroke")),
+            ("200 Breaststroke", (200, "breaststroke")),
+        ],
+    )
+    def test_parses(self, name: str, expected: tuple[int, str]):
+        assert parse_event_name(name) == expected
+
+    def test_relay_returns_none(self):
+        assert parse_event_name("200 Medley Relay") is None
+
+    def test_diving_returns_none(self):
+        assert parse_event_name("1 Meter Diving") is None
+
+    def test_missing_distance_returns_none(self):
+        assert parse_event_name("Freestyle") is None
+
+    @pytest.mark.parametrize("name", ["", "not an event"])
+    def test_garbage_returns_none(self, name: str):
+        assert parse_event_name(name) is None

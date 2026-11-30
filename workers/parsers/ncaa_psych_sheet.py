@@ -51,6 +51,28 @@ SKIP_PATTERNS = (
 
 YEAR_ABBREVS = {"FR", "SO", "JR", "SR", "Grad", "5Y"}
 
+EVENT_NAME_RE = re.compile(r"^(\d+)\s+(?:Yards?\s+)?(.+)$", re.IGNORECASE)
+
+STROKES = {
+    "freestyle": "freestyle",
+    "backstroke": "backstroke",
+    "breaststroke": "breaststroke",
+    "butterfly": "butterfly",
+    "individual medley": "IM",
+    "im": "IM",
+}
+
+
+def parse_event_name(name: str) -> tuple[int, str] | None:
+    """Parse `1650 Freestyle` -> (1650, "freestyle"). None if the stroke is unknown."""
+    match = EVENT_NAME_RE.match(name.strip())
+    if match is None:
+        return None
+    stroke = STROKES.get(" ".join(match.group(2).lower().split()))
+    if stroke is None:
+        return None
+    return int(match.group(1)), stroke
+
 
 def _extract_columns(pdf_path: Path) -> list[str]:
     """Extract text from a two-column PDF, processing each column separately."""
