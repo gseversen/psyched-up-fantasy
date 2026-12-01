@@ -1,5 +1,8 @@
 """Shared test fixtures for backend tests."""
 
+from collections.abc import Callable
+
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import (
@@ -10,8 +13,10 @@ from sqlalchemy.ext.asyncio import (
 
 from backend.config import get_settings
 from backend.db.base import Base
+from backend.db.models.user import User
 from backend.db.session import get_session
 from backend.main import app
+from backend.services.auth_service import SESSION_COOKIE, create_access_token
 
 
 @pytest_asyncio.fixture
@@ -62,3 +67,13 @@ async def client(session: AsyncSession):
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def auth_headers() -> Callable[[User], dict[str, str]]:
+    """Return a function giving request headers with a valid session cookie for a user."""
+
+    def _headers(user: User) -> dict[str, str]:
+        return {"Cookie": f"{SESSION_COOKIE}={create_access_token(user.id)}"}
+
+    return _headers

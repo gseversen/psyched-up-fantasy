@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import get_settings
 from backend.db.models.user import User
 from backend.db.session import get_session
+from backend.dependencies.user import get_current_user
 from backend.schemas.auth import AuthUserResponse, LoginRequest, SignupRequest
 from backend.services.auth_service import (
     SESSION_COOKIE,
@@ -73,3 +74,8 @@ async def handle_logout(response: Response) -> None:
         httponly=True,
         samesite="lax",
     )
+
+
+@router.get("/me", response_model=AuthUserResponse)
+async def handle_me(user: User = Depends(get_current_user)) -> AuthUserResponse:
+    return AuthUserResponse.model_validate(user)

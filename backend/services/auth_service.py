@@ -36,6 +36,21 @@ def create_access_token(user_id: int) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm=JWT_ALGORITHM)
 
 
+async def get_user_from_token(session: AsyncSession, token: str) -> User | None:
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["exp", "sub"]},
+        )
+        user_id = int(payload["sub"])
+    except (jwt.PyJWTError, ValueError):
+        return None
+    return await session.get(User, user_id)
+
+
 async def signup(session: AsyncSession, payload: SignupRequest) -> User:
     email = payload.email.lower()
     stmt = select(User).where(or_(User.username == payload.username, User.email == email))

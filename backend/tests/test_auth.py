@@ -1,9 +1,14 @@
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+
+import jwt
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.config import get_settings
 from backend.db.models.user import User
 from backend.services.auth_service import hash_password, verify_password
 
@@ -176,3 +181,78 @@ async def test_logout_clears_cookie(client: AsyncClient):
     set_cookie = resp.headers["set-cookie"].lower()
     assert set_cookie.startswith("session=")
     assert "max-age=0" in set_cookie
+
+
+@pytest.mark.asyncio
+async def test_me_with_valid_cookie_returns_user(
+    client: AsyncClient,
+    existing_user: User,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    resp = await client.get("/api/v1/auth/me", headers=auth_headers(existing_user))
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "id": existing_user.id,
+        "username": "t2_existing",
+        "email": "t2_existing@example.com",
+    }
+
+
+@pytest.mark.asyncio
+async def test_me_without_cookie_returns_401(client: AsyncClient):
+    resp = await client.get("/api/v1/auth/me")
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Not authenticated"
+
+
+@pytest.mark.asyncio
+async def test_me_with_garbage_token_returns_401(client: AsyncClient):
+    resp = await client.get(
+        "/api/v1/auth/me", headers={"Cookie": "session=not-a-jwt"}
+    )
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Invalid or expired session"
+
+
+@pytest.mark.asyncio
+async def test_me_with_expired_token_returns_401(
+    client: AsyncClient, existing_user: User
+):
+    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    token = jwt.encode(
+        {"sub": str(existing_user.id), "iat": past - timedelta(hours=1), "exp": past},
+        get_settings().jwt_secret,
+        algorithm="HS256",
+    )
+    resp = await client.get("/api/v1/auth/me", headers={"Cookie": f"session={token}"})
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_me_with_token_signed_by_other_secret_returns_401(
+    client: AsyncClient, existing_user: User
+):
+    future = datetime.now(timezone.utc) + timedelta(hours=1)
+    token = jwt.encode(
+        {"sub": str(existing_user.id), "exp": future},
+        "some-other-secret-that-is-long-enough",
+        algorithm="HS256",
+    )
+    resp = await client.get("/api/v1/auth/me", headers={"Cookie": f"session={token}"})
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_signup_then_me_then_logout(client: AsyncClient):
+    signup = await client.post("/api/v1/auth/signup", json=_signup_body())
+    assert signup.status_code == 201
+
+    me = await client.get("/api/v1/auth/me")
+    assert me.status_code == 200
+    assert me.json()["username"] == "t2_newuser"
+
+    logout = await client.post("/api/v1/auth/logout")
+    assert logout.status_code == 204
+
+    after = await client.get("/api/v1/auth/me")
+    assert after.status_code == 401

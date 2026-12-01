@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import date, datetime, timezone
 
 import pytest
@@ -76,12 +77,9 @@ async def pool(session: AsyncSession) -> tuple[Meet, list[Athlete], Athlete]:
     return meet, entered, outsider
 
 
-def _headers(user: User) -> dict[str, str]:
-    return {"X-User-Id": str(user.id)}
-
-
 async def _create_two_member_league(
     client: AsyncClient,
+    auth_headers: Callable[[User], dict[str, str]],
     alice: User,
     bob: User,
     meet: Meet,
@@ -90,13 +88,13 @@ async def _create_two_member_league(
 ) -> int:
     created = await client.post(
         "/api/v1/leagues",
-        headers=_headers(alice),
+        headers=auth_headers(alice),
         json={"name": "Draft League", "meet_id": meet.id, "roster_size": roster_size},
     )
     assert created.status_code == 201
     league_id = created.json()["id"]
     joined = await client.post(
-        f"/api/v1/leagues/{league_id}/join", headers=_headers(bob)
+        f"/api/v1/leagues/{league_id}/join", headers=auth_headers(bob)
     )
     assert joined.status_code == 200
     return league_id
@@ -112,14 +110,17 @@ def test_snake_order_two_members():
 
 @pytest.mark.asyncio
 async def test_start_draft_sets_join_order_and_first_turn(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, entered, _outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
 
     start = await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     assert start.status_code == 200
     state = start.json()
@@ -134,18 +135,21 @@ async def test_start_draft_sets_join_order_and_first_turn(
 
 @pytest.mark.asyncio
 async def test_pick_advances_turn(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, entered, _outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
     await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
 
     pick = await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(alice),
+        headers=auth_headers(alice),
         json={"athlete_id": entered[0].id},
     )
     assert pick.status_code == 200
@@ -158,22 +162,25 @@ async def test_pick_advances_turn(
 
 @pytest.mark.asyncio
 async def test_snake_reverses_on_second_round(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, entered, _outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
     await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(alice),
+        headers=auth_headers(alice),
         json={"athlete_id": entered[0].id},
     )
     second = await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(bob),
+        headers=auth_headers(bob),
         json={"athlete_id": entered[1].id},
     )
     assert second.status_code == 200
@@ -184,17 +191,20 @@ async def test_snake_reverses_on_second_round(
 
 @pytest.mark.asyncio
 async def test_pick_when_not_your_turn_returns_403(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, entered, _outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
     await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     resp = await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(bob),
+        headers=auth_headers(bob),
         json={"athlete_id": entered[0].id},
     )
     assert resp.status_code == 403
@@ -202,23 +212,26 @@ async def test_pick_when_not_your_turn_returns_403(
 
 @pytest.mark.asyncio
 async def test_duplicate_athlete_across_league_returns_409(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, entered, _outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
     await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     first = await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(alice),
+        headers=auth_headers(alice),
         json={"athlete_id": entered[0].id},
     )
     assert first.status_code == 200
     dup = await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(bob),
+        headers=auth_headers(bob),
         json={"athlete_id": entered[0].id},
     )
     assert dup.status_code == 409
@@ -226,17 +239,20 @@ async def test_duplicate_athlete_across_league_returns_409(
 
 @pytest.mark.asyncio
 async def test_athlete_not_in_pool_returns_422(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, _entered, outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
     await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     resp = await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(alice),
+        headers=auth_headers(alice),
         json={"athlete_id": outsider.id},
     )
     assert resp.status_code == 422
@@ -244,13 +260,16 @@ async def test_athlete_not_in_pool_returns_422(
 
 @pytest.mark.asyncio
 async def test_draft_completes_and_rejects_further_picks(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, entered, _outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
     await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
 
     sequence = [
@@ -263,7 +282,7 @@ async def test_draft_completes_and_rejects_further_picks(
     for user, athlete_id in sequence:
         last = await client.post(
             f"/api/v1/leagues/{league_id}/draft/pick",
-            headers=_headers(user),
+            headers=auth_headers(user),
             json={"athlete_id": athlete_id},
         )
         assert last.status_code == 200
@@ -275,13 +294,13 @@ async def test_draft_completes_and_rejects_further_picks(
 
     extra = await client.post(
         f"/api/v1/leagues/{league_id}/draft/pick",
-        headers=_headers(alice),
+        headers=auth_headers(alice),
         json={"athlete_id": entered[0].id},
     )
     assert extra.status_code == 409
 
     roster = await client.get(
-        f"/api/v1/leagues/{league_id}/roster", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/roster", headers=auth_headers(alice)
     )
     assert roster.status_code == 200
     members = {m["username"]: m for m in roster.json()["members"]}
@@ -291,34 +310,40 @@ async def test_draft_completes_and_rejects_further_picks(
 
 @pytest.mark.asyncio
 async def test_start_requires_two_members(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, _bob = users
     meet, _entered, _outsider = pool
     created = await client.post(
         "/api/v1/leagues",
-        headers=_headers(alice),
+        headers=auth_headers(alice),
         json={"name": "Solo", "meet_id": meet.id, "roster_size": 2},
     )
     league_id = created.json()["id"]
     resp = await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     assert resp.status_code == 422
 
 
 @pytest.mark.asyncio
 async def test_start_rejected_if_already_drafting(
-    client: AsyncClient, users: list[User], pool: tuple[Meet, list[Athlete], Athlete]
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
 ):
     alice, bob = users
     meet, _entered, _outsider = pool
-    league_id = await _create_two_member_league(client, alice, bob, meet)
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
     first = await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     assert first.status_code == 200
     second = await client.post(
-        f"/api/v1/leagues/{league_id}/draft/start", headers=_headers(alice)
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
     )
     assert second.status_code == 409
