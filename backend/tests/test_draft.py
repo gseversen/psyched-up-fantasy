@@ -16,8 +16,8 @@ from backend.services.draft_service import snake_drafter_user_id
 
 @pytest_asyncio.fixture
 async def users(session: AsyncSession) -> list[User]:
-    alice = User(username="draft_alice", email="draft_alice@example.com")
-    bob = User(username="draft_bob", email="draft_bob@example.com")
+    alice = User(username="draft_alice", email="draft_alice@example.com", password_hash="!")
+    bob = User(username="draft_bob", email="draft_bob@example.com", password_hash="!")
     session.add_all([alice, bob])
     await session.flush()
     return [alice, bob]

@@ -18,6 +18,7 @@ class User(BigIntPK, TimestampMixin, Base):
 
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
 
     owned_leagues: Mapped[list[League]] = relationship(
         back_populates="owner", lazy="selectin"

@@ -11,9 +11,9 @@ from backend.db.models.user import User
 
 @pytest_asyncio.fixture
 async def users(session: AsyncSession) -> list[User]:
-    alice = User(username="alice_test", email="alice_test@example.com")
-    bob = User(username="bob_test", email="bob_test@example.com")
-    carol = User(username="carol_test", email="carol_test@example.com")
+    alice = User(username="alice_test", email="alice_test@example.com", password_hash="!")
+    bob = User(username="bob_test", email="bob_test@example.com", password_hash="!")
+    carol = User(username="carol_test", email="carol_test@example.com", password_hash="!")
     session.add_all([alice, bob, carol])
     await session.flush()
     return [alice, bob, carol]
