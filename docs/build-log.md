@@ -193,3 +193,105 @@ Real PDF, fresh scratch database (migrated + seeded, then dropped):
   and the `Entry row N failed:` warnings. Bad rows are skipped, not fatal.
 - **A 422 instead of 401 on internal endpoints:** `backend/dependencies/auth.py` must keep
   `Header(None, ...)`.
+
+---
+
+## T2 — Accounts and login
+
+Branch `task/T2-auth`. Built in one run (Gunnar asked for no stops between slices).
+
+### 📋 Plan card
+
+```
+📋 T2 plan — Accounts and login
+What we're building: Real accounts (signup, login, logout, me) authenticated by a JWT in an
+  httpOnly `session` cookie. The X-User-Id header is gone.
+Slices:
+  1. Model + migration + settings + hashing — requirements.txt, db/models/user.py, migration
+     c4e8d2a1f6b3, config.py, services/auth_service.py, scripts/seed.py, test User fixtures
+  2. Signup / login / logout — routers/auth.py, services/auth_service.py, schemas/auth.py, main.py
+  3. Cookie dependency + /me + test migration (doc slices 3 and 4) — dependencies/user.py,
+     tests/conftest.py auth_headers fixture, test_leagues.py, test_draft.py
+  4. reset_password script — scripts/reset_password.py
+Copying patterns from: routers/leagues.py + services/league_service.py + schemas/leagues.py,
+  schemas/ingestion.py (field_validator), a7c3e91f4b2d_league_draft_state.py, dependencies/auth.py
+Off vs. the doc:
+  • Doc slices 3 and 4 shipped as one commit: removing X-User-Id breaks every league/draft test.
+  • Seed password moved to slice 1: the NOT NULL column breaks seed.py otherwise.
+  • New AuthError(status, detail) in services/errors.py, same shape as LeagueError.
+  • Passwords capped at 72 bytes (422): bcrypt 5 raises on longer input instead of truncating.
+  • /me moved from slice 2 to slice 3, where the cookie dependency exists.
+```
+
+### 🔧 Slice 1/4 — Model, migration, settings, hashing (`dac26f3`)
+
+```
+What changed
+  requirements.txt — bcrypt==5.0.0, PyJWT==2.15.1, email-validator==2.4.0
+  db/models/user.py — password_hash String(128) NOT NULL
+  alembic/versions/c4e8d2a1f6b3_user_password_hash.py — adds column, backfills "!" (unusable)
+  config.py — jwt_secret, jwt_expire_hours=720, cookie_secure=False
+  services/auth_service.py — hash_password / verify_password (ValueError → False)
+  scripts/seed.py — six users get password123 on every run
+Tests: 4 hashing tests (1 positive, 3 negative: wrong pw, unusable hash, >72 bytes) → 114 passed
+```
+
+### 🔧 Slice 2/4 — Signup, login, logout (`851e403`)
+
+```
+How it works
+  1. POST /api/v1/auth/signup → SignupRequest validates (username 3–32 [A-Za-z0-9_], EmailStr,
+     password 8+ chars and ≤72 bytes)
+  2. → auth_service.signup lowercases email, 409 on username/email taken, adds User, flush()
+  3. router commits, then _set_session_cookie: session=<HS256 JWT {sub, iat, exp}>,
+     HttpOnly, SameSite=lax, Path=/, Secure=cookie_secure, Max-Age=jwt_expire_hours
+  4. POST /login matches username exactly OR lowercased email; any failure → generic 401
+  5. POST /logout always 204 + delete_cookie (no session required)
+Tests: signup (201+cookie, dup username 409, dup email 409, 5× invalid 422),
+  login (username + email 200, wrong pw 401, unknown 401, 3× missing fields 422), logout → 130 passed
+```
+
+### 🔧 Slice 3/4 — Cookie dependency, /me, test migration (`fb76498`)
+
+```
+How it works
+  1. get_current_user reads Cookie(alias="session"); missing → 401 "Not authenticated"
+  2. → auth_service.get_user_from_token: jwt.decode (requires exp+sub), int(sub), session.get
+     Bad signature / expired / garbage / unknown user → None → 401 "Invalid or expired session"
+  3. GET /api/v1/auth/me returns {id, username, email}
+  4. conftest auth_headers(user) → {"Cookie": "session=<token>"}; tests use it instead of _headers
+Tests: me (valid 200, no cookie, garbage, expired, wrong secret → 401), signup→me→logout→401,
+  league 401 tests rewritten for cookies → 136 passed
+```
+
+### 🔧 Slice 4/4 — reset_password script (`d0531a4`)
+
+```
+python -m backend.scripts.reset_password <username> → secrets.token_urlsafe(12), stores hash,
+  prints it; unknown user → stderr + exit 1
+Tests: works, unknown user, old password stops working, two resets differ → 140 passed
+```
+
+### ✅ Wrap-up verification (on `task/T2-auth`)
+
+```
+pytest backend/tests workers/tests -q → 140 passed
+alembic upgrade → downgrade -1 → upgrade: clean
+curl against uvicorn: signup 201 + Set-Cookie → me 200 → logout 204 (Max-Age=0) → me 401;
+  seeded alice/password123 login 200; X-User-Id header alone → 401;
+  reset_password frank → temp password logs in, password123 → 401; reseed restores it
+grep X-User-Id in code → none (only the task spec in docs/agent-tasks.md)
+```
+
+### What I'd look at if this breaks
+
+- **Everyone gets 401 after deploy:** `JWT_SECRET` changed (all old cookies are invalid) or the
+  cookie isn't sent. In production `cookie_secure=True` needs HTTPS.
+- **Existing users can't log in after migrating:** they were backfilled with `"!"`. Run
+  `python -m backend.scripts.reset_password <username>` or the seed.
+- **500 on signup under a race:** two simultaneous signups with the same name pass the
+  pre-check and the second hits the unique constraint (IntegrityError). Not handled.
+- **422 on a long password:** passwords over 72 bytes are rejected on purpose (bcrypt limit).
+- **Tests 401 everywhere:** use the `auth_headers` fixture from `backend/tests/conftest.py`.
+  The tests share the dev DB, so run `alembic upgrade head` first: `create_all` won't add
+  `password_hash` to an existing `users` table.
