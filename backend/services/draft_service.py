@@ -29,7 +29,11 @@ from backend.schemas.leagues import (
 )
 from backend.schemas.meets import AthleteSummary
 from backend.services.errors import LeagueError
-from backend.services.league_service import load_league, require_membership
+from backend.services.league_service import (
+    load_league,
+    lock_league,
+    require_membership,
+)
 
 
 def snake_drafter_user_id(draft_order: list[int], pick_number: int) -> int:
@@ -43,15 +47,6 @@ def snake_drafter_user_id(draft_order: list[int], pick_number: int) -> int:
     if round_num % 2 == 0:
         return draft_order[pos]
     return draft_order[n - 1 - pos]
-
-
-async def _lock_league(session: AsyncSession, league_id: int) -> League:
-    stmt = select(League).where(League.id == league_id).with_for_update()
-    result = await session.execute(stmt)
-    league = result.scalar_one_or_none()
-    if league is None:
-        raise LeagueError(404, "League not found")
-    return league
 
 
 async def _picks_for_league(
@@ -117,7 +112,7 @@ async def _build_state(
 async def start_draft(
     session: AsyncSession, user: User, league_id: int
 ) -> DraftStateResponse:
-    await _lock_league(session, league_id)
+    await lock_league(session, league_id)
     league = await load_league(session, league_id, expire=True)
     if league is None:
         raise LeagueError(404, "League not found")
@@ -149,7 +144,7 @@ async def get_draft_state(
 async def make_pick(
     session: AsyncSession, user: User, league_id: int, athlete_id: int
 ) -> DraftStateResponse:
-    await _lock_league(session, league_id)
+    await lock_league(session, league_id)
     league = await load_league(session, league_id, expire=True)
     if league is None:
         raise LeagueError(404, "League not found")

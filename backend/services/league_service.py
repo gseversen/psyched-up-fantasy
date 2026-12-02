@@ -22,6 +22,15 @@ INVITE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 INVITE_CODE_LENGTH = 8
 
 
+async def lock_league(session: AsyncSession, league_id: int) -> League:
+    stmt = select(League).where(League.id == league_id).with_for_update()
+    result = await session.execute(stmt)
+    league = result.scalar_one_or_none()
+    if league is None:
+        raise LeagueError(404, "League not found")
+    return league
+
+
 async def load_league(
     session: AsyncSession, league_id: int, *, expire: bool = False
 ) -> League | None:
@@ -108,11 +117,17 @@ async def get_league(
 
 
 async def join_league(
-    session: AsyncSession, user: User, league_id: int
+    session: AsyncSession, user: User, invite_code: str
 ) -> LeagueResponse:
-    league = await load_league(session, league_id)
-    if league is None:
-        raise LeagueError(404, "League not found")
+    code = invite_code.strip().upper()
+    league_id = await session.scalar(
+        select(League.id).where(League.invite_code == code)
+    )
+    if league_id is None:
+        raise LeagueError(404, "No league with that invite code")
+    await lock_league(session, league_id)
+    league = await load_league(session, league_id, expire=True)
+    assert league is not None
     if league.status != LeagueStatus.SETUP.value:
         raise LeagueError(409, "League is not accepting new members")
     if any(m.user_id == user.id for m in league.members):
@@ -121,6 +136,7 @@ async def join_league(
     session.add(
         LeagueMember(league_id=league.id, user_id=user.id, role="member")
     )
+    league.draft_order = None
     await session.flush()
 
     loaded = await load_league(session, league.id, expire=True)

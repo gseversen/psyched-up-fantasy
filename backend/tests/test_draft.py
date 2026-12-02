@@ -94,7 +94,9 @@ async def _create_two_member_league(
     assert created.status_code == 201
     league_id = created.json()["id"]
     joined = await client.post(
-        f"/api/v1/leagues/{league_id}/join", headers=auth_headers(bob)
+        "/api/v1/leagues/join",
+        headers=auth_headers(bob),
+        json={"invite_code": created.json()["invite_code"]},
     )
     assert joined.status_code == 200
     return league_id

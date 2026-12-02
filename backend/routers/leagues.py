@@ -10,6 +10,7 @@ from backend.schemas.leagues import (
     DraftPickRequest,
     DraftStateResponse,
     LeagueCreateRequest,
+    LeagueJoinRequest,
     LeagueMemberResponse,
     LeagueResponse,
     LeagueRosterResponse,
@@ -61,14 +62,14 @@ async def handle_get_league(
         _http_error(exc)
 
 
-@router.post("/{league_id}/join", response_model=LeagueResponse)
+@router.post("/join", response_model=LeagueResponse)
 async def handle_join_league(
-    league_id: int,
+    payload: LeagueJoinRequest,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> LeagueResponse:
     try:
-        result = await join_league(session, user, league_id)
+        result = await join_league(session, user, payload.invite_code)
     except LeagueError as exc:
         _http_error(exc)
     await session.commit()

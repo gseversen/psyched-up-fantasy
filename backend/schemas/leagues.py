@@ -19,6 +19,10 @@ class LeagueCreateRequest(BaseModel):
     roster_size: Annotated[int, Field(ge=1, le=32)] = 8
 
 
+class LeagueJoinRequest(BaseModel):
+    invite_code: Annotated[str, Field(min_length=1, max_length=12)]
+
+
 class UserSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

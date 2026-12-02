@@ -57,8 +57,9 @@ async def test_create_league_and_join(
     league_id = data["id"]
 
     join = await client.post(
-        f"/api/v1/leagues/{league_id}/join",
+        "/api/v1/leagues/join",
         headers=auth_headers(bob),
+        json={"invite_code": data["invite_code"]},
     )
     assert join.status_code == 200
     assert join.json()["member_count"] == 2
@@ -88,10 +89,12 @@ async def test_join_twice_returns_409(
         headers=auth_headers(alice),
         json={"name": "Dup Join", "meet_id": meet.id},
     )
-    league_id = created.json()["id"]
-    await client.post(f"/api/v1/leagues/{league_id}/join", headers=auth_headers(bob))
+    code = created.json()["invite_code"]
+    await client.post(
+        "/api/v1/leagues/join", headers=auth_headers(bob), json={"invite_code": code}
+    )
     again = await client.post(
-        f"/api/v1/leagues/{league_id}/join", headers=auth_headers(bob)
+        "/api/v1/leagues/join", headers=auth_headers(bob), json={"invite_code": code}
     )
     assert again.status_code == 409
 
@@ -227,3 +230,95 @@ async def test_duplicate_invite_code_rejected_by_db(
                 League(name="Two", meet_id=meet.id, owner_id=alice.id, invite_code="SAMECODE")
             )
             await session.flush()
+
+
+@pytest.mark.asyncio
+async def test_join_by_code_is_case_insensitive_and_resets_order(
+    client: AsyncClient,
+    session: AsyncSession,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    created = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Reset Order", "meet_id": meet.id},
+    )
+    league = await session.get(League, created.json()["id"])
+    assert league is not None
+    league.draft_order = [alice.id]
+    await session.flush()
+
+    join = await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(bob),
+        json={"invite_code": f" {created.json()['invite_code'].lower()} "},
+    )
+    assert join.status_code == 200
+    assert join.json()["member_count"] == 2
+    await session.refresh(league)
+    assert league.draft_order is None
+
+
+@pytest.mark.asyncio
+async def test_join_unknown_code_returns_404(
+    client: AsyncClient,
+    users: list[User],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    _alice, bob, _carol = users
+    resp = await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(bob),
+        json={"invite_code": "NOPE2345"},
+    )
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_join_after_draft_started_returns_409(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, carol = users
+    created = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Started", "meet_id": meet.id},
+    )
+    code = created.json()["invite_code"]
+    await client.post(
+        "/api/v1/leagues/join", headers=auth_headers(bob), json={"invite_code": code}
+    )
+    start = await client.post(
+        f"/api/v1/leagues/{created.json()['id']}/draft/start",
+        headers=auth_headers(alice),
+    )
+    assert start.status_code == 200
+    late = await client.post(
+        "/api/v1/leagues/join", headers=auth_headers(carol), json={"invite_code": code}
+    )
+    assert late.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_join_by_league_id_route_removed(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    created = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Old Route", "meet_id": meet.id},
+    )
+    resp = await client.post(
+        f"/api/v1/leagues/{created.json()['id']}/join", headers=auth_headers(bob)
+    )
+    assert resp.status_code in (404, 405)
