@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     db_max_overflow: int = 10
     db_echo: bool = False
     ingestion_api_key: str = "dev-ingest-key"
+    jwt_secret: str = "dev-jwt-secret-change-me-in-production"
+    jwt_expire_hours: int = 720
+    cookie_secure: bool = False
 
 
 @lru_cache
