@@ -116,6 +116,22 @@ async def get_league(
     return _to_response(league)
 
 
+async def list_my_leagues(session: AsyncSession, user: User) -> list[LeagueResponse]:
+    stmt = (
+        select(League)
+        .join(LeagueMember, LeagueMember.league_id == League.id)
+        .where(LeagueMember.user_id == user.id)
+        .options(
+            selectinload(League.members).selectinload(LeagueMember.user),
+            selectinload(League.owner),
+            selectinload(League.meet),
+        )
+        .order_by(League.id)
+    )
+    result = await session.execute(stmt)
+    return [_to_response(league) for league in result.scalars().all()]
+
+
 async def join_league(
     session: AsyncSession, user: User, invite_code: str
 ) -> LeagueResponse:

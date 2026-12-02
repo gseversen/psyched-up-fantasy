@@ -27,6 +27,7 @@ from backend.services.league_service import (
     get_league,
     join_league,
     list_members,
+    list_my_leagues,
 )
 
 router = APIRouter(prefix="/api/v1/leagues", tags=["leagues"])
@@ -48,6 +49,14 @@ async def handle_create_league(
         _http_error(exc)
     await session.commit()
     return result
+
+
+@router.get("", response_model=list[LeagueResponse])
+async def handle_list_my_leagues(
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> list[LeagueResponse]:
+    return await list_my_leagues(session, user)
 
 
 @router.get("/{league_id}", response_model=LeagueResponse)

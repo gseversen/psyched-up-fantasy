@@ -322,3 +322,68 @@ async def test_join_by_league_id_route_removed(
         f"/api/v1/leagues/{created.json()['id']}/join", headers=auth_headers(bob)
     )
     assert resp.status_code in (404, 405)
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_returns_owned_and_joined(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, carol = users
+    owned = await client.post(
+        "/api/v1/leagues", headers=auth_headers(bob), json={"name": "Bob Owns", "meet_id": meet.id}
+    )
+    joined = await client.post(
+        "/api/v1/leagues", headers=auth_headers(alice), json={"name": "Alice Owns", "meet_id": meet.id}
+    )
+    await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(bob),
+        json={"invite_code": joined.json()["invite_code"]},
+    )
+    await client.post(
+        "/api/v1/leagues", headers=auth_headers(carol), json={"name": "Carol Only", "meet_id": meet.id}
+    )
+
+    resp = await client.get("/api/v1/leagues", headers=auth_headers(bob))
+    assert resp.status_code == 200
+    data = resp.json()
+    assert [league["id"] for league in data] == [owned.json()["id"], joined.json()["id"]]
+    assert data[1]["member_count"] == 2
+    assert data[1]["owner"]["username"] == "alice_test"
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_empty_for_user_without_leagues(
+    client: AsyncClient,
+    users: list[User],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    _alice, _bob, carol = users
+    resp = await client.get("/api/v1/leagues", headers=auth_headers(carol))
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_excludes_other_users_leagues(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    await client.post(
+        "/api/v1/leagues", headers=auth_headers(alice), json={"name": "Not Bobs", "meet_id": meet.id}
+    )
+    resp = await client.get("/api/v1/leagues", headers=auth_headers(bob))
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_requires_auth(client: AsyncClient):
+    resp = await client.get("/api/v1/leagues")
+    assert resp.status_code == 401
