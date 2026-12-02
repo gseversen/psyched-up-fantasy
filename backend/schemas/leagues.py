@@ -19,6 +19,12 @@ class LeagueCreateRequest(BaseModel):
     roster_size: Annotated[int, Field(ge=1, le=32)] = 8
 
 
+class LeagueUpdateRequest(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    roster_size: Annotated[int, Field(ge=1, le=32)] | None = None
+    pick_seconds: Annotated[int, Field(ge=15, le=600)] | None = None
+
+
 class LeagueJoinRequest(BaseModel):
     invite_code: Annotated[str, Field(min_length=1, max_length=12)]
 
@@ -45,6 +51,7 @@ class LeagueResponse(BaseModel):
     meet: MeetSummary
     status: LeagueStatus
     roster_size: int
+    pick_seconds: int
     member_count: int
     owner: UserSummary
     invite_code: str

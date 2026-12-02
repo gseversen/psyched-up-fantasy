@@ -13,6 +13,7 @@ from backend.schemas.leagues import (
     LeagueMemberResponse,
     LeagueResponse,
     LeagueStatus,
+    LeagueUpdateRequest,
     MeetSummary,
     UserSummary,
 )
@@ -69,6 +70,7 @@ def _to_response(league: League) -> LeagueResponse:
         meet=MeetSummary(id=league.meet.id, name=league.meet.name),
         status=LeagueStatus(league.status),
         roster_size=league.roster_size,
+        pick_seconds=league.pick_seconds,
         member_count=len(league.members),
         owner=UserSummary(id=league.owner.id, username=league.owner.username),
         invite_code=league.invite_code,
@@ -114,6 +116,28 @@ async def get_league(
         raise LeagueError(404, "League not found")
     require_membership(league, user.id)
     return _to_response(league)
+
+
+async def update_league(
+    session: AsyncSession, user: User, league_id: int, payload: LeagueUpdateRequest
+) -> LeagueResponse:
+    await lock_league(session, league_id)
+    league = await load_league(session, league_id, expire=True)
+    if league is None:
+        raise LeagueError(404, "League not found")
+    require_membership(league, user.id)
+    if league.owner_id != user.id:
+        raise LeagueError(403, "Only the owner can change league settings")
+    if league.status != LeagueStatus.SETUP.value:
+        raise LeagueError(409, "Settings can only change before the draft starts")
+
+    for field, value in payload.model_dump(exclude_none=True).items():
+        setattr(league, field, value)
+    await session.flush()
+
+    loaded = await load_league(session, league.id, expire=True)
+    assert loaded is not None
+    return _to_response(loaded)
 
 
 async def list_my_leagues(session: AsyncSession, user: User) -> list[LeagueResponse]:

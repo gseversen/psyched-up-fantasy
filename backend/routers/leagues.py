@@ -14,6 +14,7 @@ from backend.schemas.leagues import (
     LeagueMemberResponse,
     LeagueResponse,
     LeagueRosterResponse,
+    LeagueUpdateRequest,
 )
 from backend.services.draft_service import (
     get_draft_state,
@@ -28,6 +29,7 @@ from backend.services.league_service import (
     join_league,
     list_members,
     list_my_leagues,
+    update_league,
 )
 
 router = APIRouter(prefix="/api/v1/leagues", tags=["leagues"])
@@ -69,6 +71,21 @@ async def handle_get_league(
         return await get_league(session, user, league_id)
     except LeagueError as exc:
         _http_error(exc)
+
+
+@router.patch("/{league_id}", response_model=LeagueResponse)
+async def handle_update_league(
+    league_id: int,
+    payload: LeagueUpdateRequest,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> LeagueResponse:
+    try:
+        result = await update_league(session, user, league_id, payload)
+    except LeagueError as exc:
+        _http_error(exc)
+    await session.commit()
+    return result
 
 
 @router.post("/join", response_model=LeagueResponse)

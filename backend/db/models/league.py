@@ -30,6 +30,9 @@ class League(BigIntPK, TimestampMixin, Base):
     roster_size: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default="8"
     )
+    pick_seconds: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default="90"
+    )
     draft_order: Mapped[list[int] | None] = mapped_column(JSONB, nullable=True)
     invite_code: Mapped[str] = mapped_column(String(12), unique=True, nullable=False)
 
