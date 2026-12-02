@@ -7,6 +7,7 @@ from backend.db.models.user import User
 from backend.db.session import get_session
 from backend.dependencies.user import get_current_user
 from backend.schemas.leagues import (
+    DraftOrderRequest,
     DraftPickRequest,
     DraftStateResponse,
     LeagueCreateRequest,
@@ -20,6 +21,8 @@ from backend.services.draft_service import (
     get_draft_state,
     get_roster,
     make_pick,
+    randomize_draft_order,
+    set_draft_order,
     start_draft,
 )
 from backend.services.errors import LeagueError
@@ -112,6 +115,35 @@ async def handle_list_members(
         return await list_members(session, user, league_id)
     except LeagueError as exc:
         _http_error(exc)
+
+
+@router.put("/{league_id}/draft/order", response_model=DraftStateResponse)
+async def handle_set_draft_order(
+    league_id: int,
+    payload: DraftOrderRequest,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> DraftStateResponse:
+    try:
+        result = await set_draft_order(session, user, league_id, payload.user_ids)
+    except LeagueError as exc:
+        _http_error(exc)
+    await session.commit()
+    return result
+
+
+@router.post("/{league_id}/draft/order/randomize", response_model=DraftStateResponse)
+async def handle_randomize_draft_order(
+    league_id: int,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> DraftStateResponse:
+    try:
+        result = await randomize_draft_order(session, user, league_id)
+    except LeagueError as exc:
+        _http_error(exc)
+    await session.commit()
+    return result
 
 
 @router.post("/{league_id}/draft/start", response_model=DraftStateResponse)

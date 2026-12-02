@@ -65,6 +65,10 @@ class LeagueMemberResponse(BaseModel):
     role: str
 
 
+class DraftOrderRequest(BaseModel):
+    user_ids: list[int]
+
+
 class DraftPickRequest(BaseModel):
     athlete_id: int
 
