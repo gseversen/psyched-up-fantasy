@@ -515,3 +515,71 @@ async def test_randomize_unknown_league_returns_404(
         "/api/v1/leagues/999999999/draft/order/randomize", headers=auth_headers(alice)
     )
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_start_draft_uses_chosen_order(
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob = users
+    meet, entered, _outsider = pool
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
+    await client.put(
+        f"/api/v1/leagues/{league_id}/draft/order",
+        headers=auth_headers(alice),
+        json={"user_ids": [bob.id, alice.id]},
+    )
+    start = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
+    )
+    assert start.status_code == 200
+    assert start.json()["draft_order"] == [bob.id, alice.id]
+    assert start.json()["current_drafter_user_id"] == bob.id
+
+    alice_first = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(alice),
+        json={"athlete_id": entered[0].id},
+    )
+    assert alice_first.status_code == 403
+    bob_first = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(bob),
+        json={"athlete_id": entered[0].id},
+    )
+    assert bob_first.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_start_draft_after_join_reset_uses_join_order(
+    client: AsyncClient,
+    session: AsyncSession,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob = users
+    meet, _entered, _outsider = pool
+    carol = User(username="draft_carol", email="draft_carol@example.com", password_hash="!")
+    session.add(carol)
+    await session.flush()
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
+    await client.put(
+        f"/api/v1/leagues/{league_id}/draft/order",
+        headers=auth_headers(alice),
+        json={"user_ids": [bob.id, alice.id]},
+    )
+    league = await client.get(f"/api/v1/leagues/{league_id}", headers=auth_headers(alice))
+    await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(carol),
+        json={"invite_code": league.json()["invite_code"]},
+    )
+    start = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
+    )
+    assert start.json()["draft_order"] == [alice.id, bob.id, carol.id]
+    assert start.json()["current_drafter_user_id"] == alice.id

@@ -1,8 +1,9 @@
 """Snake-draft lifecycle for fantasy leagues.
 
-Draft order is join order: `league_members.id` ascending (owner first,
-then each joiner). It is not randomized, so tests and restarts are
-deterministic.
+Draft order is the owner's chosen order (set or randomized during `setup`)
+or, if none is set, join order: `league_members.id` ascending (owner first,
+then each joiner). Any join clears a chosen order. The order locks when the
+draft starts.
 
 Snake: round 0 is pick 1→N, round 1 is N→1, repeating until every member
 has `roster_size` athletes.
@@ -131,8 +132,7 @@ async def start_draft(
     if len(league.members) < 2:
         raise LeagueError(422, "At least 2 members are required to start the draft")
 
-    members = sorted(league.members, key=lambda m: m.id)
-    league.draft_order = [m.user_id for m in members]
+    league.draft_order = list(league.draft_order or _join_order(league))
     league.status = LeagueStatus.DRAFTING.value
     await session.flush()
     return await _build_state(session, league)
