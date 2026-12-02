@@ -5,11 +5,14 @@ import pytest_asyncio
 from datetime import date
 
 from httpx import AsyncClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.db.models.league import League
 from backend.db.models.meet import Meet
 from backend.db.models.user import User
 from backend.services.auth_service import create_access_token
+from backend.services.league_service import INVITE_CODE_ALPHABET
 
 
 @pytest_asyncio.fixture
@@ -146,3 +149,81 @@ async def test_create_with_missing_meet_returns_422(
         json={"name": "Bad Meet", "meet_id": 999999},
     )
     assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_create_league_generates_invite_code(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, _bob, _carol = users
+    resp = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Coded", "meet_id": meet.id},
+    )
+    assert resp.status_code == 201
+    code = resp.json()["invite_code"]
+    assert len(code) == 8
+    assert set(code) <= set(INVITE_CODE_ALPHABET)
+
+    fetched = await client.get(
+        f"/api/v1/leagues/{resp.json()['id']}", headers=auth_headers(alice)
+    )
+    assert fetched.json()["invite_code"] == code
+
+
+@pytest.mark.asyncio
+async def test_invite_codes_differ_between_leagues(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, _bob, _carol = users
+    codes = set()
+    for i in range(5):
+        resp = await client.post(
+            "/api/v1/leagues",
+            headers=auth_headers(alice),
+            json={"name": f"League {i}", "meet_id": meet.id},
+        )
+        codes.add(resp.json()["invite_code"])
+    assert len(codes) == 5
+
+
+@pytest.mark.asyncio
+async def test_non_member_cannot_see_invite_code(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, _bob, carol = users
+    created = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Secret Code", "meet_id": meet.id},
+    )
+    resp = await client.get(
+        f"/api/v1/leagues/{created.json()['id']}", headers=auth_headers(carol)
+    )
+    assert resp.status_code == 403
+    assert "invite_code" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_duplicate_invite_code_rejected_by_db(
+    session: AsyncSession, users: list[User], meet: Meet
+):
+    alice, _bob, _carol = users
+    session.add(League(name="One", meet_id=meet.id, owner_id=alice.id, invite_code="SAMECODE"))
+    await session.flush()
+    with pytest.raises(IntegrityError):
+        async with session.begin_nested():
+            session.add(
+                League(name="Two", meet_id=meet.id, owner_id=alice.id, invite_code="SAMECODE")
+            )
+            await session.flush()

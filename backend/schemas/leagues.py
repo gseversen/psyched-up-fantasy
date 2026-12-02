@@ -43,6 +43,7 @@ class LeagueResponse(BaseModel):
     roster_size: int
     member_count: int
     owner: UserSummary
+    invite_code: str
 
 
 class LeagueMemberResponse(BaseModel):

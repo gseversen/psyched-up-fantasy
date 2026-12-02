@@ -1,3 +1,5 @@
+import secrets
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -15,6 +17,9 @@ from backend.schemas.leagues import (
     UserSummary,
 )
 from backend.services.errors import LeagueError
+
+INVITE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+INVITE_CODE_LENGTH = 8
 
 
 async def load_league(
@@ -44,6 +49,10 @@ def require_membership(league: League, user_id: int) -> LeagueMember:
     return member
 
 
+def generate_invite_code() -> str:
+    return "".join(secrets.choice(INVITE_CODE_ALPHABET) for _ in range(INVITE_CODE_LENGTH))
+
+
 def _to_response(league: League) -> LeagueResponse:
     return LeagueResponse(
         id=league.id,
@@ -53,6 +62,7 @@ def _to_response(league: League) -> LeagueResponse:
         roster_size=league.roster_size,
         member_count=len(league.members),
         owner=UserSummary(id=league.owner.id, username=league.owner.username),
+        invite_code=league.invite_code,
     )
 
 
@@ -69,6 +79,7 @@ async def create_league(
         owner_id=user.id,
         status=LeagueStatus.SETUP.value,
         roster_size=payload.roster_size,
+        invite_code=generate_invite_code(),
     )
     session.add(league)
     await session.flush()

@@ -31,6 +31,7 @@ class League(BigIntPK, TimestampMixin, Base):
         SmallInteger, nullable=False, server_default="8"
     )
     draft_order: Mapped[list[int] | None] = mapped_column(JSONB, nullable=True)
+    invite_code: Mapped[str] = mapped_column(String(12), unique=True, nullable=False)
 
     owner: Mapped[User] = relationship(back_populates="owned_leagues")
     meet: Mapped[Meet] = relationship(back_populates="leagues")
