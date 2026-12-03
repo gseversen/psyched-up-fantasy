@@ -1,13 +1,15 @@
 """Snake-draft lifecycle for fantasy leagues.
 
-Draft order is join order: `league_members.id` ascending (owner first,
-then each joiner). It is not randomized, so tests and restarts are
-deterministic.
+Draft order is the owner's chosen order (set or randomized during `setup`)
+or, if none is set, join order: `league_members.id` ascending (owner first,
+then each joiner). Any join clears a chosen order. The order locks when the
+draft starts.
 
 Snake: round 0 is pick 1→N, round 1 is N→1, repeating until every member
 has `roster_size` athletes.
 """
 
+import random
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -29,7 +31,11 @@ from backend.schemas.leagues import (
 )
 from backend.schemas.meets import AthleteSummary
 from backend.services.errors import LeagueError
-from backend.services.league_service import load_league, require_membership
+from backend.services.league_service import (
+    load_league,
+    lock_league,
+    require_membership,
+)
 
 
 def snake_drafter_user_id(draft_order: list[int], pick_number: int) -> int:
@@ -45,13 +51,8 @@ def snake_drafter_user_id(draft_order: list[int], pick_number: int) -> int:
     return draft_order[n - 1 - pos]
 
 
-async def _lock_league(session: AsyncSession, league_id: int) -> League:
-    stmt = select(League).where(League.id == league_id).with_for_update()
-    result = await session.execute(stmt)
-    league = result.scalar_one_or_none()
-    if league is None:
-        raise LeagueError(404, "League not found")
-    return league
+def _join_order(league: League) -> list[int]:
+    return [m.user_id for m in sorted(league.members, key=lambda m: m.id)]
 
 
 async def _picks_for_league(
@@ -90,6 +91,8 @@ async def _build_state(
     total_picks = league.roster_size * member_count
     picks_made = len(picks)
     order = list(league.draft_order or [])
+    if not order and league.status == LeagueStatus.SETUP.value:
+        order = _join_order(league)
 
     current_pick_number: int | None = None
     current_drafter_user_id: int | None = None
@@ -117,7 +120,7 @@ async def _build_state(
 async def start_draft(
     session: AsyncSession, user: User, league_id: int
 ) -> DraftStateResponse:
-    await _lock_league(session, league_id)
+    await lock_league(session, league_id)
     league = await load_league(session, league_id, expire=True)
     if league is None:
         raise LeagueError(404, "League not found")
@@ -129,9 +132,46 @@ async def start_draft(
     if len(league.members) < 2:
         raise LeagueError(422, "At least 2 members are required to start the draft")
 
-    members = sorted(league.members, key=lambda m: m.id)
-    league.draft_order = [m.user_id for m in members]
+    league.draft_order = list(league.draft_order or _join_order(league))
     league.status = LeagueStatus.DRAFTING.value
+    await session.flush()
+    return await _build_state(session, league)
+
+
+async def _lock_for_order_change(
+    session: AsyncSession, user: User, league_id: int
+) -> League:
+    await lock_league(session, league_id)
+    league = await load_league(session, league_id, expire=True)
+    if league is None:
+        raise LeagueError(404, "League not found")
+    require_membership(league, user.id)
+    if league.owner_id != user.id:
+        raise LeagueError(403, "Only the owner can set the draft order")
+    if league.status != LeagueStatus.SETUP.value:
+        raise LeagueError(409, "Draft order is locked once the draft starts")
+    return league
+
+
+async def set_draft_order(
+    session: AsyncSession, user: User, league_id: int, user_ids: list[int]
+) -> DraftStateResponse:
+    league = await _lock_for_order_change(session, user, league_id)
+    member_ids = _join_order(league)
+    if len(user_ids) != len(member_ids) or set(user_ids) != set(member_ids):
+        raise LeagueError(422, "user_ids must list every league member exactly once")
+    league.draft_order = list(user_ids)
+    await session.flush()
+    return await _build_state(session, league)
+
+
+async def randomize_draft_order(
+    session: AsyncSession, user: User, league_id: int
+) -> DraftStateResponse:
+    league = await _lock_for_order_change(session, user, league_id)
+    order = _join_order(league)
+    random.SystemRandom().shuffle(order)
+    league.draft_order = order
     await session.flush()
     return await _build_state(session, league)
 
@@ -149,7 +189,7 @@ async def get_draft_state(
 async def make_pick(
     session: AsyncSession, user: User, league_id: int, athlete_id: int
 ) -> DraftStateResponse:
-    await _lock_league(session, league_id)
+    await lock_league(session, league_id)
     league = await load_league(session, league_id, expire=True)
     if league is None:
         raise LeagueError(404, "League not found")

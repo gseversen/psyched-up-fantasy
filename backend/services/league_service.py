@@ -13,6 +13,7 @@ from backend.schemas.leagues import (
     LeagueMemberResponse,
     LeagueResponse,
     LeagueStatus,
+    LeagueUpdateRequest,
     MeetSummary,
     UserSummary,
 )
@@ -20,6 +21,15 @@ from backend.services.errors import LeagueError
 
 INVITE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 INVITE_CODE_LENGTH = 8
+
+
+async def lock_league(session: AsyncSession, league_id: int) -> League:
+    stmt = select(League).where(League.id == league_id).with_for_update()
+    result = await session.execute(stmt)
+    league = result.scalar_one_or_none()
+    if league is None:
+        raise LeagueError(404, "League not found")
+    return league
 
 
 async def load_league(
@@ -60,6 +70,7 @@ def _to_response(league: League) -> LeagueResponse:
         meet=MeetSummary(id=league.meet.id, name=league.meet.name),
         status=LeagueStatus(league.status),
         roster_size=league.roster_size,
+        pick_seconds=league.pick_seconds,
         member_count=len(league.members),
         owner=UserSummary(id=league.owner.id, username=league.owner.username),
         invite_code=league.invite_code,
@@ -107,12 +118,56 @@ async def get_league(
     return _to_response(league)
 
 
-async def join_league(
-    session: AsyncSession, user: User, league_id: int
+async def update_league(
+    session: AsyncSession, user: User, league_id: int, payload: LeagueUpdateRequest
 ) -> LeagueResponse:
-    league = await load_league(session, league_id)
+    await lock_league(session, league_id)
+    league = await load_league(session, league_id, expire=True)
     if league is None:
         raise LeagueError(404, "League not found")
+    require_membership(league, user.id)
+    if league.owner_id != user.id:
+        raise LeagueError(403, "Only the owner can change league settings")
+    if league.status != LeagueStatus.SETUP.value:
+        raise LeagueError(409, "Settings can only change before the draft starts")
+
+    for field, value in payload.model_dump(exclude_none=True).items():
+        setattr(league, field, value)
+    await session.flush()
+
+    loaded = await load_league(session, league.id, expire=True)
+    assert loaded is not None
+    return _to_response(loaded)
+
+
+async def list_my_leagues(session: AsyncSession, user: User) -> list[LeagueResponse]:
+    stmt = (
+        select(League)
+        .join(LeagueMember, LeagueMember.league_id == League.id)
+        .where(LeagueMember.user_id == user.id)
+        .options(
+            selectinload(League.members).selectinload(LeagueMember.user),
+            selectinload(League.owner),
+            selectinload(League.meet),
+        )
+        .order_by(League.id)
+    )
+    result = await session.execute(stmt)
+    return [_to_response(league) for league in result.scalars().all()]
+
+
+async def join_league(
+    session: AsyncSession, user: User, invite_code: str
+) -> LeagueResponse:
+    code = invite_code.strip().upper()
+    league_id = await session.scalar(
+        select(League.id).where(League.invite_code == code)
+    )
+    if league_id is None:
+        raise LeagueError(404, "No league with that invite code")
+    await lock_league(session, league_id)
+    league = await load_league(session, league_id, expire=True)
+    assert league is not None
     if league.status != LeagueStatus.SETUP.value:
         raise LeagueError(409, "League is not accepting new members")
     if any(m.user_id == user.id for m in league.members):
@@ -121,6 +176,7 @@ async def join_league(
     session.add(
         LeagueMember(league_id=league.id, user_id=user.id, role="member")
     )
+    league.draft_order = None
     await session.flush()
 
     loaded = await load_league(session, league.id, expire=True)

@@ -51,14 +51,16 @@ async def test_create_league_and_join(
     assert data["name"] == "Test League"
     assert data["status"] == "setup"
     assert data["roster_size"] == 2
+    assert data["pick_seconds"] == 90
     assert data["member_count"] == 1
     assert data["owner"]["username"] == "alice_test"
     assert data["meet"]["id"] == meet.id
     league_id = data["id"]
 
     join = await client.post(
-        f"/api/v1/leagues/{league_id}/join",
+        "/api/v1/leagues/join",
         headers=auth_headers(bob),
+        json={"invite_code": data["invite_code"]},
     )
     assert join.status_code == 200
     assert join.json()["member_count"] == 2
@@ -88,10 +90,12 @@ async def test_join_twice_returns_409(
         headers=auth_headers(alice),
         json={"name": "Dup Join", "meet_id": meet.id},
     )
-    league_id = created.json()["id"]
-    await client.post(f"/api/v1/leagues/{league_id}/join", headers=auth_headers(bob))
+    code = created.json()["invite_code"]
+    await client.post(
+        "/api/v1/leagues/join", headers=auth_headers(bob), json={"invite_code": code}
+    )
     again = await client.post(
-        f"/api/v1/leagues/{league_id}/join", headers=auth_headers(bob)
+        "/api/v1/leagues/join", headers=auth_headers(bob), json={"invite_code": code}
     )
     assert again.status_code == 409
 
@@ -227,3 +231,267 @@ async def test_duplicate_invite_code_rejected_by_db(
                 League(name="Two", meet_id=meet.id, owner_id=alice.id, invite_code="SAMECODE")
             )
             await session.flush()
+
+
+@pytest.mark.asyncio
+async def test_join_by_code_is_case_insensitive_and_resets_order(
+    client: AsyncClient,
+    session: AsyncSession,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    created = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Reset Order", "meet_id": meet.id},
+    )
+    league = await session.get(League, created.json()["id"])
+    assert league is not None
+    league.draft_order = [alice.id]
+    await session.flush()
+
+    join = await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(bob),
+        json={"invite_code": f" {created.json()['invite_code'].lower()} "},
+    )
+    assert join.status_code == 200
+    assert join.json()["member_count"] == 2
+    await session.refresh(league)
+    assert league.draft_order is None
+
+
+@pytest.mark.asyncio
+async def test_join_unknown_code_returns_404(
+    client: AsyncClient,
+    users: list[User],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    _alice, bob, _carol = users
+    resp = await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(bob),
+        json={"invite_code": "NOPE2345"},
+    )
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_join_after_draft_started_returns_409(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, carol = users
+    created = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Started", "meet_id": meet.id},
+    )
+    code = created.json()["invite_code"]
+    await client.post(
+        "/api/v1/leagues/join", headers=auth_headers(bob), json={"invite_code": code}
+    )
+    start = await client.post(
+        f"/api/v1/leagues/{created.json()['id']}/draft/start",
+        headers=auth_headers(alice),
+    )
+    assert start.status_code == 200
+    late = await client.post(
+        "/api/v1/leagues/join", headers=auth_headers(carol), json={"invite_code": code}
+    )
+    assert late.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_join_by_league_id_route_removed(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    created = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Old Route", "meet_id": meet.id},
+    )
+    resp = await client.post(
+        f"/api/v1/leagues/{created.json()['id']}/join", headers=auth_headers(bob)
+    )
+    assert resp.status_code in (404, 405)
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_returns_owned_and_joined(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, carol = users
+    owned = await client.post(
+        "/api/v1/leagues", headers=auth_headers(bob), json={"name": "Bob Owns", "meet_id": meet.id}
+    )
+    joined = await client.post(
+        "/api/v1/leagues", headers=auth_headers(alice), json={"name": "Alice Owns", "meet_id": meet.id}
+    )
+    await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(bob),
+        json={"invite_code": joined.json()["invite_code"]},
+    )
+    await client.post(
+        "/api/v1/leagues", headers=auth_headers(carol), json={"name": "Carol Only", "meet_id": meet.id}
+    )
+
+    resp = await client.get("/api/v1/leagues", headers=auth_headers(bob))
+    assert resp.status_code == 200
+    data = resp.json()
+    assert [league["id"] for league in data] == [owned.json()["id"], joined.json()["id"]]
+    assert data[1]["member_count"] == 2
+    assert data[1]["owner"]["username"] == "alice_test"
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_empty_for_user_without_leagues(
+    client: AsyncClient,
+    users: list[User],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    _alice, _bob, carol = users
+    resp = await client.get("/api/v1/leagues", headers=auth_headers(carol))
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_excludes_other_users_leagues(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    await client.post(
+        "/api/v1/leagues", headers=auth_headers(alice), json={"name": "Not Bobs", "meet_id": meet.id}
+    )
+    resp = await client.get("/api/v1/leagues", headers=auth_headers(bob))
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+@pytest.mark.asyncio
+async def test_list_my_leagues_requires_auth(client: AsyncClient):
+    resp = await client.get("/api/v1/leagues")
+    assert resp.status_code == 401
+
+
+async def _create_league_with_member(
+    client: AsyncClient,
+    auth_headers: Callable[[User], dict[str, str]],
+    owner: User,
+    member: User,
+    meet: Meet,
+) -> int:
+    created = await client.post(
+        "/api/v1/leagues", headers=auth_headers(owner), json={"name": "Settings", "meet_id": meet.id}
+    )
+    await client.post(
+        "/api/v1/leagues/join",
+        headers=auth_headers(member),
+        json={"invite_code": created.json()["invite_code"]},
+    )
+    return created.json()["id"]
+
+
+@pytest.mark.asyncio
+async def test_owner_updates_settings(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    resp = await client.patch(
+        f"/api/v1/leagues/{league_id}",
+        headers=auth_headers(alice),
+        json={"name": "Renamed", "roster_size": 12, "pick_seconds": 45},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert (data["name"], data["roster_size"], data["pick_seconds"]) == ("Renamed", 12, 45)
+
+    partial = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json={"pick_seconds": 600}
+    )
+    assert partial.status_code == 200
+    assert (partial.json()["name"], partial.json()["pick_seconds"]) == ("Renamed", 600)
+
+
+@pytest.mark.asyncio
+async def test_non_owner_cannot_update_settings(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    resp = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(bob), json={"pick_seconds": 30}
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_update_settings_after_draft_start_returns_409(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    await client.post(f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice))
+    resp = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json={"roster_size": 4}
+    )
+    assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [{"pick_seconds": 14}, {"pick_seconds": 601}, {"roster_size": 0}, {"roster_size": 33}, {"name": ""}],
+)
+async def test_update_settings_out_of_range_returns_422(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+    body: dict[str, object],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    resp = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json=body
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_update_unknown_league_returns_404(
+    client: AsyncClient,
+    users: list[User],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, _bob, _carol = users
+    resp = await client.patch(
+        "/api/v1/leagues/999999999", headers=auth_headers(alice), json={"pick_seconds": 30}
+    )
+    assert resp.status_code == 404

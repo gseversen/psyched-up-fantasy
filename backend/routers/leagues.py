@@ -7,17 +7,22 @@ from backend.db.models.user import User
 from backend.db.session import get_session
 from backend.dependencies.user import get_current_user
 from backend.schemas.leagues import (
+    DraftOrderRequest,
     DraftPickRequest,
     DraftStateResponse,
     LeagueCreateRequest,
+    LeagueJoinRequest,
     LeagueMemberResponse,
     LeagueResponse,
     LeagueRosterResponse,
+    LeagueUpdateRequest,
 )
 from backend.services.draft_service import (
     get_draft_state,
     get_roster,
     make_pick,
+    randomize_draft_order,
+    set_draft_order,
     start_draft,
 )
 from backend.services.errors import LeagueError
@@ -26,6 +31,8 @@ from backend.services.league_service import (
     get_league,
     join_league,
     list_members,
+    list_my_leagues,
+    update_league,
 )
 
 router = APIRouter(prefix="/api/v1/leagues", tags=["leagues"])
@@ -49,6 +56,14 @@ async def handle_create_league(
     return result
 
 
+@router.get("", response_model=list[LeagueResponse])
+async def handle_list_my_leagues(
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> list[LeagueResponse]:
+    return await list_my_leagues(session, user)
+
+
 @router.get("/{league_id}", response_model=LeagueResponse)
 async def handle_get_league(
     league_id: int,
@@ -61,14 +76,29 @@ async def handle_get_league(
         _http_error(exc)
 
 
-@router.post("/{league_id}/join", response_model=LeagueResponse)
-async def handle_join_league(
+@router.patch("/{league_id}", response_model=LeagueResponse)
+async def handle_update_league(
     league_id: int,
+    payload: LeagueUpdateRequest,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(get_current_user),
 ) -> LeagueResponse:
     try:
-        result = await join_league(session, user, league_id)
+        result = await update_league(session, user, league_id, payload)
+    except LeagueError as exc:
+        _http_error(exc)
+    await session.commit()
+    return result
+
+
+@router.post("/join", response_model=LeagueResponse)
+async def handle_join_league(
+    payload: LeagueJoinRequest,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> LeagueResponse:
+    try:
+        result = await join_league(session, user, payload.invite_code)
     except LeagueError as exc:
         _http_error(exc)
     await session.commit()
@@ -85,6 +115,35 @@ async def handle_list_members(
         return await list_members(session, user, league_id)
     except LeagueError as exc:
         _http_error(exc)
+
+
+@router.put("/{league_id}/draft/order", response_model=DraftStateResponse)
+async def handle_set_draft_order(
+    league_id: int,
+    payload: DraftOrderRequest,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> DraftStateResponse:
+    try:
+        result = await set_draft_order(session, user, league_id, payload.user_ids)
+    except LeagueError as exc:
+        _http_error(exc)
+    await session.commit()
+    return result
+
+
+@router.post("/{league_id}/draft/order/randomize", response_model=DraftStateResponse)
+async def handle_randomize_draft_order(
+    league_id: int,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> DraftStateResponse:
+    try:
+        result = await randomize_draft_order(session, user, league_id)
+    except LeagueError as exc:
+        _http_error(exc)
+    await session.commit()
+    return result
 
 
 @router.post("/{league_id}/draft/start", response_model=DraftStateResponse)
