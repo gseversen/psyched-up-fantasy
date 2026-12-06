@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import SmallInteger, String
+from sqlalchemy import Boolean, SmallInteger, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.db.base import Base, BigIntPK
@@ -18,6 +18,9 @@ class Event(BigIntPK, Base):
     stroke: Mapped[str] = mapped_column(String(32), nullable=False)
     distance: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     gender: Mapped[str] = mapped_column(String(1), nullable=False)
+    is_relay: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
 
     meet_events: Mapped[list[MeetEvent]] = relationship(
         back_populates="event", lazy="selectin"

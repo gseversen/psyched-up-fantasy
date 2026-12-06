@@ -4,6 +4,7 @@ from backend.db.models.event import Event
 from backend.db.models.meet_event import MeetEvent
 from backend.db.models.athlete import Athlete
 from backend.db.models.meet_entry import MeetEntry
+from backend.db.models.relay_entry import RelayEntry
 from backend.db.models.result import Result
 from backend.db.models.league import League
 from backend.db.models.league_member import LeagueMember
@@ -16,6 +17,7 @@ __all__ = [
     "MeetEvent",
     "Athlete",
     "MeetEntry",
+    "RelayEntry",
     "Result",
     "League",
     "LeagueMember",
