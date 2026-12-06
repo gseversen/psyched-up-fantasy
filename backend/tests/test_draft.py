@@ -124,11 +124,17 @@ async def _create_two_member_league(
     meet: Meet,
     *,
     roster_size: int = 2,
+    relays_enabled: bool = True,
 ) -> int:
     created = await client.post(
         "/api/v1/leagues",
         headers=auth_headers(alice),
-        json={"name": "Draft League", "meet_id": meet.id, "roster_size": roster_size},
+        json={
+            "name": "Draft League",
+            "meet_id": meet.id,
+            "roster_size": roster_size,
+            "relays_enabled": relays_enabled,
+        },
     )
     assert created.status_code == 201
     league_id = created.json()["id"]
@@ -792,3 +798,39 @@ async def test_mixed_swimmer_and_relay_rosters_complete_draft(
         "draft_alice": ["athlete", "relay"],
         "draft_bob": ["relay", "athlete"],
     }
+
+
+@pytest.mark.asyncio
+async def test_relays_disabled_league_drafts_swimmers_only(
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    relays: tuple[list[RelayEntry], RelayEntry],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob = users
+    meet, entered, _outsider = pool
+    in_pool, _other = relays
+    league_id = await _create_two_member_league(
+        client, auth_headers, alice, bob, meet, relays_enabled=False
+    )
+    start = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
+    )
+    assert start.json()["available_count"] == len(entered)
+
+    relay_pick = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(alice),
+        json={"relay_entry_id": in_pool[0].id},
+    )
+    assert relay_pick.status_code == 422
+    assert relay_pick.json()["detail"] == "Relays are disabled in this league"
+
+    swimmer_pick = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(alice),
+        json={"athlete_id": entered[0].id},
+    )
+    assert swimmer_pick.status_code == 200
+    assert swimmer_pick.json()["available_count"] == len(entered) - 1

@@ -116,7 +116,9 @@ async def _build_state(
         current_drafter_user_id = snake_drafter_user_id(order, current_pick_number)
 
     entered = await _entered_athlete_ids(session, league.meet_id)
-    entered_relays = await _entered_relay_entry_ids(session, league.meet_id)
+    entered_relays: set[int] = set()
+    if league.relays_enabled:
+        entered_relays = await _entered_relay_entry_ids(session, league.meet_id)
     picked_athletes = {p.athlete_id for p in picks}
     picked_relays = {p.relay_entry_id for p in picks}
     available = len(entered - picked_athletes) + len(entered_relays - picked_relays)
@@ -234,6 +236,8 @@ async def make_pick(
         if any(p.athlete_id == payload.athlete_id for p in picks):
             raise LeagueError(409, "Athlete has already been picked in this league")
     else:
+        if not league.relays_enabled:
+            raise LeagueError(422, "Relays are disabled in this league")
         entered_relays = await _entered_relay_entry_ids(session, league.meet_id)
         if payload.relay_entry_id not in entered_relays:
             raise LeagueError(422, "Relay is not in the meet entry pool")

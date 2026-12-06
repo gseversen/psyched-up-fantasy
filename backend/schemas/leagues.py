@@ -17,12 +17,14 @@ class LeagueCreateRequest(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=128)]
     meet_id: int
     roster_size: Annotated[int, Field(ge=1, le=32)] = 8
+    relays_enabled: bool = True
 
 
 class LeagueUpdateRequest(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     roster_size: Annotated[int, Field(ge=1, le=32)] | None = None
     pick_seconds: Annotated[int, Field(ge=15, le=600)] | None = None
+    relays_enabled: bool | None = None
 
 
 class LeagueJoinRequest(BaseModel):
@@ -52,6 +54,7 @@ class LeagueResponse(BaseModel):
     status: LeagueStatus
     roster_size: int
     pick_seconds: int
+    relays_enabled: bool
     member_count: int
     owner: UserSummary
     invite_code: str
