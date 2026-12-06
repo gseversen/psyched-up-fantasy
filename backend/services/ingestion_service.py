@@ -7,6 +7,7 @@ from backend.db.models.event import Event
 from backend.db.models.meet import Meet
 from backend.db.models.meet_entry import MeetEntry
 from backend.db.models.meet_event import MeetEvent
+from backend.db.models.relay_entry import RelayEntry
 from backend.db.models.result import Result
 from backend.schemas.ingestion import (
     AthleteUpsertRequest,
@@ -19,6 +20,8 @@ from backend.schemas.ingestion import (
     MeetEventsLookupResponse,
     MeetUpsertRequest,
     MeetUpsertResponse,
+    RelayEntryBatchUpsertRequest,
+    RelayEntryUpsertRequest,
     ResultBatchUpsertRequest,
     ResultUpsertRequest,
     UpsertAction,
@@ -110,6 +113,47 @@ async def upsert_entry(
 
     row.seed_time_cs = payload.seed_time_cs
     row.lane = payload.lane
+    row.entry_status = payload.entry_status.value
+    row.source_hash = payload.source_hash
+    row.ingested_at = ingested_at
+    await session.flush()
+    return UpsertResponse(id=row.id, action=UpsertAction.UPDATED)
+
+
+async def upsert_relay_entry(
+    session: AsyncSession, payload: RelayEntryUpsertRequest
+) -> UpsertResponse:
+    await _check_meet_event_exists(session, payload.meet_event_id)
+
+    existing = await session.execute(
+        select(RelayEntry).where(
+            RelayEntry.meet_event_id == payload.meet_event_id,
+            RelayEntry.team_key == payload.team_key,
+        )
+    )
+    row = existing.scalar_one_or_none()
+
+    ingested_at = payload.resolved_ingested_at()
+
+    if row is None:
+        stmt = pg_insert(RelayEntry).values(
+            meet_event_id=payload.meet_event_id,
+            team_key=payload.team_key,
+            team_display=payload.team_display,
+            seed_time_cs=payload.seed_time_cs,
+            entry_status=payload.entry_status.value,
+            source_hash=payload.source_hash,
+            ingested_at=ingested_at,
+        )
+        result = await session.execute(stmt.returning(RelayEntry.id))
+        relay_entry_id = result.scalar_one()
+        return UpsertResponse(id=relay_entry_id, action=UpsertAction.CREATED)
+
+    if row.source_hash == payload.source_hash:
+        return UpsertResponse(id=row.id, action=UpsertAction.UNCHANGED)
+
+    row.team_display = payload.team_display
+    row.seed_time_cs = payload.seed_time_cs
     row.entry_status = payload.entry_status.value
     row.source_hash = payload.source_hash
     row.ingested_at = ingested_at
@@ -209,6 +253,29 @@ async def batch_upsert_results(
     )
 
 
+async def batch_upsert_relay_entries(
+    session: AsyncSession, payload: RelayEntryBatchUpsertRequest
+) -> BatchUpsertResponse:
+    counts = {UpsertAction.CREATED: 0, UpsertAction.UPDATED: 0, UpsertAction.UNCHANGED: 0}
+    errors: list[BatchRowError] = []
+    for index, relay_req in enumerate(payload.relay_entries):
+        try:
+            async with session.begin_nested():
+                resp = await upsert_relay_entry(session, relay_req)
+        except ForeignKeyError as e:
+            errors.append(BatchRowError(index=index, detail=e.detail))
+            continue
+        counts[resp.action] += 1
+    await session.flush()
+    return BatchUpsertResponse(
+        created=counts[UpsertAction.CREATED],
+        updated=counts[UpsertAction.UPDATED],
+        unchanged=counts[UpsertAction.UNCHANGED],
+        total=len(payload.relay_entries),
+        errors=errors,
+    )
+
+
 async def lookup_meet_events(
     session: AsyncSession, meet_id: int
 ) -> MeetEventsLookupResponse:
@@ -258,6 +325,7 @@ async def upsert_meet(
                 stroke=ev.stroke.value,
                 distance=ev.distance,
                 gender=payload.gender,
+                is_relay=ev.is_relay,
             )
             session.add(event)
             events_by_name[ev.name] = event

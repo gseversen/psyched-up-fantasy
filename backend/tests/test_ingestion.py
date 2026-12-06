@@ -11,6 +11,7 @@ from backend.db.models.event import Event
 from backend.db.models.meet import Meet
 from backend.db.models.meet_entry import MeetEntry
 from backend.db.models.meet_event import MeetEvent
+from backend.db.models.relay_entry import RelayEntry
 
 API_KEY = "dev-ingest-key"
 HEADERS = {"X-API-Key": API_KEY}
@@ -316,7 +317,7 @@ async def test_upsert_meet_bad_stroke_returns_422(client: AsyncClient):
     payload = {
         **MEET_UPSERT_PAYLOAD,
         "events": [
-            {"event_number": 2, "name": "200 Medley Relay", "stroke": "medley", "distance": 200},
+            {"event_number": 2, "name": "200 Sidestroke", "stroke": "sidestroke", "distance": 200},
         ],
     }
     resp = await client.post("/internal/v1/meets/upsert", headers=HEADERS, json=payload)
@@ -432,3 +433,131 @@ async def test_entry_batch_invalid_payload_still_422(
     bad = {**_entry(me_id, ath_id, "inv"), "entry_status": "bogus"}
     resp = await client.post("/internal/v1/entries/batch", headers=HEADERS, json={"entries": [bad]})
     assert resp.status_code == 422
+
+
+# --- Relay entry batch tests ---
+
+
+@pytest_asyncio.fixture
+async def relay_meet_event(session: AsyncSession) -> int:
+    event = Event(
+        name="200 Medley Relay", stroke="medley", distance=200, gender="M", is_relay=True
+    )
+    meet = Meet(name="Relay Ingestion Meet", start_date=date(2026, 4, 1), end_date=None)
+    session.add_all([event, meet])
+    await session.flush()
+    me = MeetEvent(meet_id=meet.id, event_id=event.id, event_number=2)
+    session.add(me)
+    await session.flush()
+    return me.id
+
+
+def _relay(me_id: int, team_key: str, seed_time_cs: int | None, source_hash: str) -> dict:
+    return {
+        "meet_event_id": me_id, "team_key": team_key, "team_display": team_key.title(),
+        "seed_time_cs": seed_time_cs, "entry_status": "entered", "source_hash": source_hash,
+    }
+
+
+@pytest.mark.asyncio
+async def test_relay_batch_creates_then_unchanged(
+    client: AsyncClient, relay_meet_event: int, session: AsyncSession
+):
+    payload = {"relay_entries": [
+        _relay(relay_meet_event, "FLORIDA", 8190, "rf_1"),
+        _relay(relay_meet_event, "TEXAS", None, "rt_1"),
+    ]}
+    resp1 = await client.post("/internal/v1/relay-entries/batch", headers=HEADERS, json=payload)
+    assert resp1.status_code == 200
+    assert resp1.json() == {
+        "created": 2, "updated": 0, "unchanged": 0, "total": 2, "errors": [],
+    }
+
+    resp2 = await client.post("/internal/v1/relay-entries/batch", headers=HEADERS, json=payload)
+    assert resp2.json()["unchanged"] == 2
+    assert resp2.json()["created"] == 0
+
+    rows = (await session.execute(
+        select(RelayEntry).where(RelayEntry.meet_event_id == relay_meet_event)
+    )).scalars().all()
+    assert {(r.team_key, r.seed_time_cs) for r in rows} == {("FLORIDA", 8190), ("TEXAS", None)}
+
+
+@pytest.mark.asyncio
+async def test_relay_batch_changed_hash_updates_seed(
+    client: AsyncClient, relay_meet_event: int, session: AsyncSession
+):
+    await client.post("/internal/v1/relay-entries/batch", headers=HEADERS, json={
+        "relay_entries": [_relay(relay_meet_event, "FLORIDA", 8190, "rf_1")],
+    })
+    resp = await client.post("/internal/v1/relay-entries/batch", headers=HEADERS, json={
+        "relay_entries": [_relay(relay_meet_event, "FLORIDA", 8150, "rf_2")],
+    })
+    assert resp.json()["updated"] == 1
+
+    row = (await session.execute(
+        select(RelayEntry).where(RelayEntry.meet_event_id == relay_meet_event)
+    )).scalar_one()
+    assert row.seed_time_cs == 8150
+    assert row.source_hash == "rf_2"
+
+
+@pytest.mark.asyncio
+async def test_relay_batch_reports_bad_meet_event_and_applies_good_rows(
+    client: AsyncClient, relay_meet_event: int, session: AsyncSession
+):
+    resp = await client.post("/internal/v1/relay-entries/batch", headers=HEADERS, json={
+        "relay_entries": [
+            _relay(999_999_999, "FLORIDA", 8190, "bad"),
+            _relay(relay_meet_event, "TEXAS", 8200, "good"),
+        ],
+    })
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["created"] == 1
+    assert data["errors"] == [{"index": 0, "detail": "meet_event_id=999999999 does not exist"}]
+    rows = (await session.execute(
+        select(RelayEntry.team_key).where(RelayEntry.meet_event_id == relay_meet_event)
+    )).scalars().all()
+    assert rows == ["TEXAS"]
+
+
+@pytest.mark.asyncio
+async def test_relay_batch_missing_api_key_returns_401(
+    client: AsyncClient, relay_meet_event: int
+):
+    resp = await client.post("/internal/v1/relay-entries/batch", json={
+        "relay_entries": [_relay(relay_meet_event, "FLORIDA", 8190, "rf_1")],
+    })
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_relay_batch_negative_seed_returns_422(
+    client: AsyncClient, relay_meet_event: int
+):
+    resp = await client.post("/internal/v1/relay-entries/batch", headers=HEADERS, json={
+        "relay_entries": [_relay(relay_meet_event, "FLORIDA", -1, "neg")],
+    })
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_upsert_meet_creates_relay_event(client: AsyncClient, session: AsyncSession):
+    payload = {
+        **MEET_UPSERT_PAYLOAD,
+        "events": [
+            {"event_number": 2, "name": "200 Medley Relay", "stroke": "medley",
+             "distance": 200, "is_relay": True},
+            {"event_number": 1, "name": "1650 Freestyle", "stroke": "freestyle", "distance": 1650},
+        ],
+    }
+    resp = await client.post("/internal/v1/meets/upsert", headers=HEADERS, json=payload)
+    assert resp.status_code == 200
+    by_number = {ev["event_number"]: ev["meet_event_id"] for ev in resp.json()["events"]}
+
+    relay_me = await session.get(MeetEvent, by_number[2])
+    relay_event = await session.get(Event, relay_me.event_id)
+    assert (relay_event.stroke, relay_event.distance, relay_event.is_relay) == ("medley", 200, True)
+    swim_me = await session.get(MeetEvent, by_number[1])
+    assert (await session.get(Event, swim_me.event_id)).is_relay is False
