@@ -2,9 +2,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from backend.schemas.meets import AthleteSummary
+from backend.schemas.meets import AthleteSummary, RelaySummary
 
 
 class LeagueStatus(StrEnum):
@@ -70,7 +70,14 @@ class DraftOrderRequest(BaseModel):
 
 
 class DraftPickRequest(BaseModel):
-    athlete_id: int
+    athlete_id: int | None = None
+    relay_entry_id: int | None = None
+
+    @model_validator(mode="after")
+    def exactly_one_target(self) -> "DraftPickRequest":
+        if (self.athlete_id is None) == (self.relay_entry_id is None):
+            raise ValueError("Provide exactly one of athlete_id or relay_entry_id")
+        return self
 
 
 class DraftStateResponse(BaseModel):
@@ -80,7 +87,7 @@ class DraftStateResponse(BaseModel):
     current_drafter_user_id: int | None
     picks_made: int
     total_picks: int
-    available_athletes: int
+    available_count: int
     draft_order: list[int]
     roster_size: int
 
@@ -88,7 +95,8 @@ class DraftStateResponse(BaseModel):
 class RosterPickResponse(BaseModel):
     pick_number: int
     picked_at: datetime
-    athlete: AthleteSummary
+    athlete: AthleteSummary | None
+    relay: RelaySummary | None
 
 
 class MemberRosterResponse(BaseModel):

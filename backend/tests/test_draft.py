@@ -11,6 +11,7 @@ from backend.db.models.event import Event
 from backend.db.models.meet import Meet
 from backend.db.models.meet_entry import MeetEntry
 from backend.db.models.meet_event import MeetEvent
+from backend.db.models.relay_entry import RelayEntry
 from backend.db.models.user import User
 from backend.services.draft_service import snake_drafter_user_id
 
@@ -77,6 +78,44 @@ async def pool(session: AsyncSession) -> tuple[Meet, list[Athlete], Athlete]:
     return meet, entered, outsider
 
 
+@pytest_asyncio.fixture
+async def relays(
+    session: AsyncSession, pool: tuple[Meet, list[Athlete], Athlete]
+) -> tuple[list[RelayEntry], RelayEntry]:
+    """Two relay entries in the pool meet plus one relay entry in another meet."""
+    meet, _entered, _outsider = pool
+    relay_event = Event(
+        name="200 Medley Relay", stroke="medley", distance=200, gender="M", is_relay=True
+    )
+    other_meet = Meet(name="Other Relay Meet", start_date=date(2026, 3, 2), end_date=None)
+    session.add_all([relay_event, other_meet])
+    await session.flush()
+
+    me = MeetEvent(meet_id=meet.id, event_id=relay_event.id, event_number=2)
+    other_me = MeetEvent(meet_id=other_meet.id, event_id=relay_event.id, event_number=2)
+    session.add_all([me, other_me])
+    await session.flush()
+
+    now = datetime.now(timezone.utc)
+
+    def _relay(meet_event_id: int, team_key: str, seed_time_cs: int) -> RelayEntry:
+        return RelayEntry(
+            meet_event_id=meet_event_id,
+            team_key=team_key,
+            team_display=team_key.title(),
+            seed_time_cs=seed_time_cs,
+            entry_status="entered",
+            source_hash=f"relay-{team_key}",
+            ingested_at=now,
+        )
+
+    in_pool = [_relay(me.id, "FLORIDA", 8190), _relay(me.id, "TEXAS", 8215)]
+    outsider = _relay(other_me.id, "CALIFORNIA", 8250)
+    session.add_all([*in_pool, outsider])
+    await session.flush()
+    return in_pool, outsider
+
+
 async def _create_two_member_league(
     client: AsyncClient,
     auth_headers: Callable[[User], dict[str, str]],
@@ -132,7 +171,7 @@ async def test_start_draft_sets_join_order_and_first_turn(
     assert state["current_drafter_user_id"] == alice.id
     assert state["picks_made"] == 0
     assert state["total_picks"] == 4
-    assert state["available_athletes"] == len(entered)
+    assert state["available_count"] == len(entered)
 
 
 @pytest.mark.asyncio
@@ -159,7 +198,7 @@ async def test_pick_advances_turn(
     assert state["picks_made"] == 1
     assert state["current_pick_number"] == 2
     assert state["current_drafter_user_id"] == bob.id
-    assert state["available_athletes"] == len(entered) - 1
+    assert state["available_count"] == len(entered) - 1
 
 
 @pytest.mark.asyncio
@@ -583,3 +622,173 @@ async def test_start_draft_after_join_reset_uses_join_order(
     )
     assert start.json()["draft_order"] == [alice.id, bob.id, carol.id]
     assert start.json()["current_drafter_user_id"] == alice.id
+
+
+async def _start_league_with_relays(
+    client: AsyncClient,
+    auth_headers: Callable[[User], dict[str, str]],
+    users: list[User],
+    meet: Meet,
+) -> int:
+    alice, bob = users
+    league_id = await _create_two_member_league(client, auth_headers, alice, bob, meet)
+    await client.post(
+        f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice)
+    )
+    return league_id
+
+
+@pytest.mark.asyncio
+async def test_relay_pick_counts_in_pool_and_shows_on_roster(
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    relays: tuple[list[RelayEntry], RelayEntry],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob = users
+    meet, entered, _outsider = pool
+    in_pool, _other = relays
+    league_id = await _start_league_with_relays(client, auth_headers, users, meet)
+
+    state = await client.get(
+        f"/api/v1/leagues/{league_id}/draft/state", headers=auth_headers(alice)
+    )
+    assert state.json()["available_count"] == len(entered) + len(in_pool)
+
+    pick = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(alice),
+        json={"relay_entry_id": in_pool[0].id},
+    )
+    assert pick.status_code == 200
+    assert pick.json()["available_count"] == len(entered) + len(in_pool) - 1
+    assert pick.json()["current_drafter_user_id"] == bob.id
+
+    roster = await client.get(
+        f"/api/v1/leagues/{league_id}/roster", headers=auth_headers(alice)
+    )
+    members = {m["username"]: m for m in roster.json()["members"]}
+    [alice_pick] = members["draft_alice"]["picks"]
+    assert alice_pick["athlete"] is None
+    assert alice_pick["relay"] == {
+        "id": in_pool[0].id,
+        "event_name": "200 Medley Relay",
+        "team_display": "Florida",
+        "seed_time_cs": 8190,
+    }
+
+
+@pytest.mark.asyncio
+async def test_relay_already_picked_in_league_returns_409(
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    relays: tuple[list[RelayEntry], RelayEntry],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob = users
+    meet, _entered, _outsider = pool
+    in_pool, _other = relays
+    league_id = await _start_league_with_relays(client, auth_headers, users, meet)
+
+    first = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(alice),
+        json={"relay_entry_id": in_pool[0].id},
+    )
+    assert first.status_code == 200
+    dup = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(bob),
+        json={"relay_entry_id": in_pool[0].id},
+    )
+    assert dup.status_code == 409
+    assert dup.json()["detail"] == "Relay has already been picked in this league"
+
+
+@pytest.mark.asyncio
+async def test_relay_from_another_meet_returns_422(
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    relays: tuple[list[RelayEntry], RelayEntry],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, _bob = users
+    meet, _entered, _outsider = pool
+    _in_pool, other = relays
+    league_id = await _start_league_with_relays(client, auth_headers, users, meet)
+
+    resp = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick",
+        headers=auth_headers(alice),
+        json={"relay_entry_id": other.id},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "Relay is not in the meet entry pool"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body_kind", ["both", "neither"])
+async def test_pick_needs_exactly_one_target(
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    relays: tuple[list[RelayEntry], RelayEntry],
+    auth_headers: Callable[[User], dict[str, str]],
+    body_kind: str,
+):
+    alice, _bob = users
+    meet, entered, _outsider = pool
+    in_pool, _other = relays
+    league_id = await _start_league_with_relays(client, auth_headers, users, meet)
+
+    body = (
+        {"athlete_id": entered[0].id, "relay_entry_id": in_pool[0].id}
+        if body_kind == "both"
+        else {}
+    )
+    resp = await client.post(
+        f"/api/v1/leagues/{league_id}/draft/pick", headers=auth_headers(alice), json=body
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_mixed_swimmer_and_relay_rosters_complete_draft(
+    client: AsyncClient,
+    users: list[User],
+    pool: tuple[Meet, list[Athlete], Athlete],
+    relays: tuple[list[RelayEntry], RelayEntry],
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob = users
+    meet, entered, _outsider = pool
+    in_pool, _other = relays
+    league_id = await _start_league_with_relays(client, auth_headers, users, meet)
+
+    sequence = [
+        (alice, {"athlete_id": entered[0].id}),
+        (bob, {"relay_entry_id": in_pool[0].id}),
+        (bob, {"athlete_id": entered[1].id}),
+        (alice, {"relay_entry_id": in_pool[1].id}),
+    ]
+    for user, body in sequence:
+        last = await client.post(
+            f"/api/v1/leagues/{league_id}/draft/pick", headers=auth_headers(user), json=body
+        )
+        assert last.status_code == 200
+    assert last.json()["status"] == "complete"
+
+    roster = await client.get(
+        f"/api/v1/leagues/{league_id}/roster", headers=auth_headers(alice)
+    )
+    kinds = {
+        m["username"]: ["relay" if p["relay"] else "athlete" for p in m["picks"]]
+        for m in roster.json()["members"]
+    }
+    assert kinds == {
+        "draft_alice": ["athlete", "relay"],
+        "draft_bob": ["relay", "athlete"],
+    }
