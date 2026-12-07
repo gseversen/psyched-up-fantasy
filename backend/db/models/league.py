@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, ForeignKey, SmallInteger, String
+from sqlalchemy import BigInteger, Boolean, ForeignKey, SmallInteger, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -32,6 +32,9 @@ class League(BigIntPK, TimestampMixin, Base):
     )
     pick_seconds: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, server_default="90"
+    )
+    relays_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="true"
     )
     draft_order: Mapped[list[int] | None] = mapped_column(JSONB, nullable=True)
     invite_code: Mapped[str] = mapped_column(String(12), unique=True, nullable=False)

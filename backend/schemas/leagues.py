@@ -2,9 +2,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from backend.schemas.meets import AthleteSummary
+from backend.schemas.meets import AthleteSummary, RelaySummary
 
 
 class LeagueStatus(StrEnum):
@@ -17,12 +17,14 @@ class LeagueCreateRequest(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=128)]
     meet_id: int
     roster_size: Annotated[int, Field(ge=1, le=32)] = 8
+    relays_enabled: bool = True
 
 
 class LeagueUpdateRequest(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=128)] | None = None
     roster_size: Annotated[int, Field(ge=1, le=32)] | None = None
     pick_seconds: Annotated[int, Field(ge=15, le=600)] | None = None
+    relays_enabled: bool | None = None
 
 
 class LeagueJoinRequest(BaseModel):
@@ -52,6 +54,7 @@ class LeagueResponse(BaseModel):
     status: LeagueStatus
     roster_size: int
     pick_seconds: int
+    relays_enabled: bool
     member_count: int
     owner: UserSummary
     invite_code: str
@@ -70,7 +73,14 @@ class DraftOrderRequest(BaseModel):
 
 
 class DraftPickRequest(BaseModel):
-    athlete_id: int
+    athlete_id: int | None = None
+    relay_entry_id: int | None = None
+
+    @model_validator(mode="after")
+    def exactly_one_target(self) -> "DraftPickRequest":
+        if (self.athlete_id is None) == (self.relay_entry_id is None):
+            raise ValueError("Provide exactly one of athlete_id or relay_entry_id")
+        return self
 
 
 class DraftStateResponse(BaseModel):
@@ -80,7 +90,7 @@ class DraftStateResponse(BaseModel):
     current_drafter_user_id: int | None
     picks_made: int
     total_picks: int
-    available_athletes: int
+    available_count: int
     draft_order: list[int]
     roster_size: int
 
@@ -88,7 +98,8 @@ class DraftStateResponse(BaseModel):
 class RosterPickResponse(BaseModel):
     pick_number: int
     picked_at: datetime
-    athlete: AthleteSummary
+    athlete: AthleteSummary | None
+    relay: RelaySummary | None
 
 
 class MemberRosterResponse(BaseModel):

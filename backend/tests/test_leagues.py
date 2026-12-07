@@ -52,6 +52,7 @@ async def test_create_league_and_join(
     assert data["status"] == "setup"
     assert data["roster_size"] == 2
     assert data["pick_seconds"] == 90
+    assert data["relays_enabled"] is True
     assert data["member_count"] == 1
     assert data["owner"]["username"] == "alice_test"
     assert data["meet"]["id"] == meet.id
@@ -495,3 +496,92 @@ async def test_update_unknown_league_returns_404(
         "/api/v1/leagues/999999999", headers=auth_headers(alice), json={"pick_seconds": 30}
     )
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_create_league_without_relays(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, _bob, _carol = users
+    resp = await client.post(
+        "/api/v1/leagues",
+        headers=auth_headers(alice),
+        json={"name": "Swimmers Only", "meet_id": meet.id, "relays_enabled": False},
+    )
+    assert resp.status_code == 201
+    assert resp.json()["relays_enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_owner_toggles_relays_in_setup(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    off = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json={"relays_enabled": False}
+    )
+    assert off.status_code == 200
+    assert off.json()["relays_enabled"] is False
+
+    unrelated = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json={"pick_seconds": 60}
+    )
+    assert unrelated.json()["relays_enabled"] is False
+
+    on = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json={"relays_enabled": True}
+    )
+    assert on.json()["relays_enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_non_owner_cannot_toggle_relays(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    resp = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(bob), json={"relays_enabled": False}
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_toggle_relays_after_draft_start_returns_409(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    await client.post(f"/api/v1/leagues/{league_id}/draft/start", headers=auth_headers(alice))
+    resp = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json={"relays_enabled": False}
+    )
+    assert resp.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_toggle_relays_rejects_non_boolean(
+    client: AsyncClient,
+    users: list[User],
+    meet: Meet,
+    auth_headers: Callable[[User], dict[str, str]],
+):
+    alice, bob, _carol = users
+    league_id = await _create_league_with_member(client, auth_headers, alice, bob, meet)
+    resp = await client.patch(
+        f"/api/v1/leagues/{league_id}", headers=auth_headers(alice), json={"relays_enabled": "maybe"}
+    )
+    assert resp.status_code == 422

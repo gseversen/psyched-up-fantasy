@@ -71,6 +71,7 @@ def _to_response(league: League) -> LeagueResponse:
         status=LeagueStatus(league.status),
         roster_size=league.roster_size,
         pick_seconds=league.pick_seconds,
+        relays_enabled=league.relays_enabled,
         member_count=len(league.members),
         owner=UserSummary(id=league.owner.id, username=league.owner.username),
         invite_code=league.invite_code,
@@ -90,6 +91,7 @@ async def create_league(
         owner_id=user.id,
         status=LeagueStatus.SETUP.value,
         roster_size=payload.roster_size,
+        relays_enabled=payload.relays_enabled,
         invite_code=generate_invite_code(),
     )
     session.add(league)

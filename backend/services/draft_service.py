@@ -20,16 +20,18 @@ from backend.db.models.league import League
 from backend.db.models.league_member import LeagueMember
 from backend.db.models.meet_entry import MeetEntry
 from backend.db.models.meet_event import MeetEvent
+from backend.db.models.relay_entry import RelayEntry
 from backend.db.models.roster_pick import RosterPick
 from backend.db.models.user import User
 from backend.schemas.leagues import (
+    DraftPickRequest,
     DraftStateResponse,
     LeagueRosterResponse,
     LeagueStatus,
     MemberRosterResponse,
     RosterPickResponse,
 )
-from backend.schemas.meets import AthleteSummary
+from backend.schemas.meets import AthleteSummary, RelaySummary
 from backend.services.errors import LeagueError
 from backend.services.league_service import (
     load_league,
@@ -64,6 +66,9 @@ async def _picks_for_league(
         .where(LeagueMember.league_id == league_id)
         .options(
             selectinload(RosterPick.athlete),
+            selectinload(RosterPick.relay_entry)
+            .selectinload(RelayEntry.meet_event)
+            .selectinload(MeetEvent.event),
             selectinload(RosterPick.league_member).selectinload(LeagueMember.user),
         )
         .order_by(RosterPick.pick_number)
@@ -78,6 +83,16 @@ async def _entered_athlete_ids(session: AsyncSession, meet_id: int) -> set[int]:
         .join(MeetEvent)
         .where(MeetEvent.meet_id == meet_id)
         .distinct()
+    )
+    result = await session.execute(stmt)
+    return set(result.scalars().all())
+
+
+async def _entered_relay_entry_ids(session: AsyncSession, meet_id: int) -> set[int]:
+    stmt = (
+        select(RelayEntry.id)
+        .join(MeetEvent)
+        .where(MeetEvent.meet_id == meet_id)
     )
     result = await session.execute(stmt)
     return set(result.scalars().all())
@@ -101,8 +116,12 @@ async def _build_state(
         current_drafter_user_id = snake_drafter_user_id(order, current_pick_number)
 
     entered = await _entered_athlete_ids(session, league.meet_id)
-    picked_ids = {p.athlete_id for p in picks}
-    available = len(entered - picked_ids)
+    entered_relays: set[int] = set()
+    if league.relays_enabled:
+        entered_relays = await _entered_relay_entry_ids(session, league.meet_id)
+    picked_athletes = {p.athlete_id for p in picks}
+    picked_relays = {p.relay_entry_id for p in picks}
+    available = len(entered - picked_athletes) + len(entered_relays - picked_relays)
 
     return DraftStateResponse(
         league_id=league.id,
@@ -111,7 +130,7 @@ async def _build_state(
         current_drafter_user_id=current_drafter_user_id,
         picks_made=picks_made,
         total_picks=total_picks,
-        available_athletes=available,
+        available_count=available,
         draft_order=order,
         roster_size=league.roster_size,
     )
@@ -187,7 +206,7 @@ async def get_draft_state(
 
 
 async def make_pick(
-    session: AsyncSession, user: User, league_id: int, athlete_id: int
+    session: AsyncSession, user: User, league_id: int, payload: DraftPickRequest
 ) -> DraftStateResponse:
     await lock_league(session, league_id)
     league = await load_league(session, league_id, expire=True)
@@ -210,12 +229,20 @@ async def make_pick(
     if user.id != current_user_id:
         raise LeagueError(403, "It is not your turn to pick")
 
-    entered = await _entered_athlete_ids(session, league.meet_id)
-    if athlete_id not in entered:
-        raise LeagueError(422, "Athlete is not in the meet entry pool")
-
-    if any(p.athlete_id == athlete_id for p in picks):
-        raise LeagueError(409, "Athlete has already been picked in this league")
+    if payload.athlete_id is not None:
+        entered = await _entered_athlete_ids(session, league.meet_id)
+        if payload.athlete_id not in entered:
+            raise LeagueError(422, "Athlete is not in the meet entry pool")
+        if any(p.athlete_id == payload.athlete_id for p in picks):
+            raise LeagueError(409, "Athlete has already been picked in this league")
+    else:
+        if not league.relays_enabled:
+            raise LeagueError(422, "Relays are disabled in this league")
+        entered_relays = await _entered_relay_entry_ids(session, league.meet_id)
+        if payload.relay_entry_id not in entered_relays:
+            raise LeagueError(422, "Relay is not in the meet entry pool")
+        if any(p.relay_entry_id == payload.relay_entry_id for p in picks):
+            raise LeagueError(409, "Relay has already been picked in this league")
 
     member_pick_count = sum(1 for p in picks if p.league_member_id == member.id)
     if member_pick_count >= league.roster_size:
@@ -224,7 +251,8 @@ async def make_pick(
     session.add(
         RosterPick(
             league_member_id=member.id,
-            athlete_id=athlete_id,
+            athlete_id=payload.athlete_id,
+            relay_entry_id=payload.relay_entry_id,
             pick_number=next_pick,
             picked_at=datetime.now(timezone.utc),
         )
@@ -236,6 +264,31 @@ async def make_pick(
         await session.flush()
 
     return await _build_state(session, league)
+
+
+def _roster_pick_response(pick: RosterPick) -> RosterPickResponse:
+    athlete = None
+    if pick.athlete is not None:
+        athlete = AthleteSummary(
+            id=pick.athlete.id,
+            first_name=pick.athlete.first_name,
+            last_name=pick.athlete.last_name,
+            team_display=pick.athlete.team_display,
+        )
+    relay = None
+    if pick.relay_entry is not None:
+        relay = RelaySummary(
+            id=pick.relay_entry.id,
+            event_name=pick.relay_entry.meet_event.event.name,
+            team_display=pick.relay_entry.team_display,
+            seed_time_cs=pick.relay_entry.seed_time_cs,
+        )
+    return RosterPickResponse(
+        pick_number=pick.pick_number,
+        picked_at=pick.picked_at,
+        athlete=athlete,
+        relay=relay,
+    )
 
 
 async def get_roster(
@@ -259,19 +312,7 @@ async def get_roster(
                 user_id=m.user_id,
                 username=m.user.username,
                 role=m.role,
-                picks=[
-                    RosterPickResponse(
-                        pick_number=p.pick_number,
-                        picked_at=p.picked_at,
-                        athlete=AthleteSummary(
-                            id=p.athlete.id,
-                            first_name=p.athlete.first_name,
-                            last_name=p.athlete.last_name,
-                            team_display=p.athlete.team_display,
-                        ),
-                    )
-                    for p in picks_by_member.get(m.id, [])
-                ],
+                picks=[_roster_pick_response(p) for p in picks_by_member.get(m.id, [])],
             )
             for m in members
         ],

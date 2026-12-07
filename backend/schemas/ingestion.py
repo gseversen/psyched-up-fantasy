@@ -31,6 +31,7 @@ class Stroke(StrEnum):
     BREASTSTROKE = "breaststroke"
     BUTTERFLY = "butterfly"
     IM = "IM"
+    MEDLEY = "medley"
 
 
 class UpsertAction(StrEnum):
@@ -70,6 +71,34 @@ class EntryUpsertRequest(BaseModel):
     athlete_id: int
     seed_time_cs: int | None = None
     lane: int | None = None
+    entry_status: EntryStatus
+    source_hash: Annotated[str, Field(min_length=1, max_length=64)]
+    ingested_at: datetime | None = None
+
+    @field_validator("entry_status", mode="before")
+    @classmethod
+    def normalize_entry_status(cls, v: str) -> str:
+        return v.strip().lower()
+
+    @field_validator("seed_time_cs")
+    @classmethod
+    def validate_seed_time(cls, v: int | None) -> int | None:
+        if v is not None and v < 0:
+            raise ValueError("seed_time_cs must be non-negative")
+        return v
+
+    def resolved_ingested_at(self) -> datetime:
+        return self.ingested_at or datetime.now(timezone.utc)
+
+
+# --- Relay Entry ---
+
+
+class RelayEntryUpsertRequest(BaseModel):
+    meet_event_id: int
+    team_key: Annotated[str, Field(min_length=1, max_length=128)]
+    team_display: Annotated[str, Field(min_length=1, max_length=256)]
+    seed_time_cs: int | None = None
     entry_status: EntryStatus
     source_hash: Annotated[str, Field(min_length=1, max_length=64)]
     ingested_at: datetime | None = None
@@ -144,6 +173,12 @@ class ResultBatchUpsertRequest(BaseModel):
     results: Annotated[list[ResultUpsertRequest], Field(min_length=1, max_length=500)]
 
 
+class RelayEntryBatchUpsertRequest(BaseModel):
+    relay_entries: Annotated[
+        list[RelayEntryUpsertRequest], Field(min_length=1, max_length=500)
+    ]
+
+
 class BatchRowError(BaseModel):
     index: int
     detail: str
@@ -178,6 +213,7 @@ class MeetEventUpsert(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=128)]
     stroke: Stroke
     distance: Annotated[int, Field(ge=1)]
+    is_relay: bool = False
 
 
 class MeetUpsertRequest(BaseModel):

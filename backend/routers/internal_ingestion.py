@@ -12,6 +12,7 @@ from backend.schemas.ingestion import (
     MeetEventsLookupResponse,
     MeetUpsertRequest,
     MeetUpsertResponse,
+    RelayEntryBatchUpsertRequest,
     ResultBatchUpsertRequest,
     ResultUpsertRequest,
     UpsertResponse,
@@ -19,6 +20,7 @@ from backend.schemas.ingestion import (
 from backend.services.ingestion_service import (
     ForeignKeyError,
     batch_upsert_entries,
+    batch_upsert_relay_entries,
     batch_upsert_results,
     lookup_meet_events,
     upsert_athlete,
@@ -65,6 +67,16 @@ async def handle_entry_batch(
     session: AsyncSession = Depends(get_session),
 ) -> BatchUpsertResponse:
     result = await batch_upsert_entries(session, payload)
+    await session.commit()
+    return result
+
+
+@router.post("/relay-entries/batch", response_model=BatchUpsertResponse)
+async def handle_relay_entry_batch(
+    payload: RelayEntryBatchUpsertRequest,
+    session: AsyncSession = Depends(get_session),
+) -> BatchUpsertResponse:
+    result = await batch_upsert_relay_entries(session, payload)
     await session.commit()
     return result
 

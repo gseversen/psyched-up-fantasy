@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from backend.db.models.meet import Meet
     from backend.db.models.event import Event
     from backend.db.models.meet_entry import MeetEntry
+    from backend.db.models.relay_entry import RelayEntry
     from backend.db.models.result import Result
 
 
@@ -31,6 +32,9 @@ class MeetEvent(BigIntPK, Base):
     meet: Mapped[Meet] = relationship(back_populates="meet_events")
     event: Mapped[Event] = relationship(back_populates="meet_events")
     entries: Mapped[list[MeetEntry]] = relationship(
+        back_populates="meet_event", lazy="selectin"
+    )
+    relay_entries: Mapped[list[RelayEntry]] = relationship(
         back_populates="meet_event", lazy="selectin"
     )
     results: Mapped[list[Result]] = relationship(

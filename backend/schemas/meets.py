@@ -22,6 +22,13 @@ class AthleteSummary(BaseModel):
     team_display: str
 
 
+class RelaySummary(BaseModel):
+    id: int
+    event_name: str
+    team_display: str
+    seed_time_cs: int | None
+
+
 class ResultResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

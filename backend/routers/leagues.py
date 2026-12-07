@@ -180,7 +180,7 @@ async def handle_draft_pick(
     user: User = Depends(get_current_user),
 ) -> DraftStateResponse:
     try:
-        result = await make_pick(session, user, league_id, payload.athlete_id)
+        result = await make_pick(session, user, league_id, payload)
     except LeagueError as exc:
         _http_error(exc)
     await session.commit()
