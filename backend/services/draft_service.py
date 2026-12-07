@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.db.models.athlete import Athlete
 from backend.db.models.league import League
 from backend.db.models.league_member import LeagueMember
 from backend.db.models.meet_entry import MeetEntry
@@ -24,6 +25,9 @@ from backend.db.models.relay_entry import RelayEntry
 from backend.db.models.roster_pick import RosterPick
 from backend.db.models.user import User
 from backend.schemas.leagues import (
+    AvailableEventSeed,
+    AvailableItem,
+    AvailableKind,
     DraftPickRequest,
     DraftStateResponse,
     LeagueRosterResponse,
@@ -38,6 +42,7 @@ from backend.services.league_service import (
     lock_league,
     require_membership,
 )
+from backend.services.projection_service import SeedEntry, seed_ranks_for_meet
 
 
 def snake_drafter_user_id(draft_order: list[int], pick_number: int) -> int:
@@ -96,6 +101,157 @@ async def _entered_relay_entry_ids(session: AsyncSession, meet_id: int) -> set[i
     )
     result = await session.execute(stmt)
     return set(result.scalars().all())
+
+
+async def _picked_ids(
+    session: AsyncSession, league_id: int
+) -> tuple[set[int], set[int]]:
+    stmt = (
+        select(RosterPick.athlete_id, RosterPick.relay_entry_id)
+        .join(RosterPick.league_member)
+        .where(LeagueMember.league_id == league_id)
+    )
+    rows = (await session.execute(stmt)).all()
+    athletes = {r.athlete_id for r in rows if r.athlete_id is not None}
+    relays = {r.relay_entry_id for r in rows if r.relay_entry_id is not None}
+    return athletes, relays
+
+
+def _event_seed(entry: SeedEntry) -> AvailableEventSeed:
+    return AvailableEventSeed(
+        event_number=entry.event_number,
+        event_name=entry.event_name,
+        seed_time_cs=entry.seed_time_cs,
+        seed_rank=entry.seed_rank,
+    )
+
+
+def _item_seeds(item: AvailableItem) -> list[AvailableEventSeed]:
+    if item.events is not None:
+        return item.events
+    assert item.event is not None
+    return [item.event]
+
+
+def _pool_sort_key(item: AvailableItem) -> tuple[float, bool, int, int, bool]:
+    """Projection desc, then best seed rank (unranked last), then lowest id, swimmers first."""
+    ranks = [s.seed_rank for s in _item_seeds(item) if s.seed_rank is not None]
+    best_rank = min(ranks) if ranks else None
+    return (
+        -item.projected_points,
+        best_rank is None,
+        best_rank or 0,
+        item.id,
+        item.kind != AvailableKind.SWIMMER,
+    )
+
+
+async def _available_pool(session: AsyncSession, league: League) -> list[AvailableItem]:
+    """Every unpicked swimmer and (if enabled) relay in the league's meet, best first."""
+    picked_athletes, picked_relays = await _picked_ids(session, league.id)
+
+    seeds: dict[tuple[str, int], list[SeedEntry]] = {}
+    for entry in await seed_ranks_for_meet(session, league.meet_id):
+        if entry.kind == "relay" and not league.relays_enabled:
+            continue
+        picked = picked_relays if entry.kind == "relay" else picked_athletes
+        if entry.target_id in picked:
+            continue
+        seeds.setdefault((entry.kind, entry.target_id), []).append(entry)
+
+    athlete_ids = [target_id for kind, target_id in seeds if kind == "athlete"]
+    relay_ids = [target_id for kind, target_id in seeds if kind == "relay"]
+    athletes = {
+        row.id: row
+        for row in await session.execute(
+            select(
+                Athlete.id,
+                Athlete.first_name,
+                Athlete.last_name,
+                Athlete.team_key,
+                Athlete.team_display,
+            ).where(Athlete.id.in_(athlete_ids))
+        )
+    }
+    relays = {
+        row.id: row
+        for row in await session.execute(
+            select(RelayEntry.id, RelayEntry.team_key, RelayEntry.team_display).where(
+                RelayEntry.id.in_(relay_ids)
+            )
+        )
+    }
+
+    items: list[AvailableItem] = []
+    for (kind, target_id), entries in seeds.items():
+        entries.sort(key=lambda e: e.event_number)
+        projected = sum(e.projected_points for e in entries)
+        if kind == "athlete":
+            athlete = athletes[target_id]
+            items.append(
+                AvailableItem(
+                    kind=AvailableKind.SWIMMER,
+                    id=target_id,
+                    display_name=f"{athlete.first_name} {athlete.last_name}",
+                    team_key=athlete.team_key,
+                    team_display=athlete.team_display,
+                    projected_points=projected,
+                    events=[_event_seed(e) for e in entries],
+                    event=None,
+                )
+            )
+        else:
+            relay = relays[target_id]
+            [entry] = entries
+            items.append(
+                AvailableItem(
+                    kind=AvailableKind.RELAY,
+                    id=target_id,
+                    display_name=f"{relay.team_display} {entry.event_name}",
+                    team_key=relay.team_key,
+                    team_display=relay.team_display,
+                    projected_points=projected,
+                    events=None,
+                    event=_event_seed(entry),
+                )
+            )
+    items.sort(key=_pool_sort_key)
+    return items
+
+
+async def list_available(
+    session: AsyncSession,
+    user: User,
+    league_id: int,
+    *,
+    kind: AvailableKind | None = None,
+    event_number: int | None = None,
+    team_key: str | None = None,
+    q: str | None = None,
+) -> list[AvailableItem]:
+    league = await load_league(session, league_id)
+    if league is None:
+        raise LeagueError(404, "League not found")
+    require_membership(league, user.id)
+
+    items = await _available_pool(session, league)
+    if kind is not None:
+        items = [i for i in items if i.kind == kind]
+    if event_number is not None:
+        items = [
+            i for i in items if any(s.event_number == event_number for s in _item_seeds(i))
+        ]
+    if team_key:
+        key = team_key.upper()
+        items = [i for i in items if i.team_key == key]
+    if q:
+        needle = q.lower()
+        items = [
+            i
+            for i in items
+            if needle in i.display_name.lower() or needle in i.team_display.lower()
+        ]
+    return items
 
 
 async def _build_state(

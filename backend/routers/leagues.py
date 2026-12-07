@@ -7,6 +7,8 @@ from backend.db.models.user import User
 from backend.db.session import get_session
 from backend.dependencies.user import get_current_user
 from backend.schemas.leagues import (
+    AvailableItem,
+    AvailableKind,
     DraftOrderRequest,
     DraftPickRequest,
     DraftStateResponse,
@@ -20,6 +22,7 @@ from backend.schemas.leagues import (
 from backend.services.draft_service import (
     get_draft_state,
     get_roster,
+    list_available,
     make_pick,
     randomize_draft_order,
     set_draft_order,
@@ -168,6 +171,30 @@ async def handle_draft_state(
 ) -> DraftStateResponse:
     try:
         return await get_draft_state(session, user, league_id)
+    except LeagueError as exc:
+        _http_error(exc)
+
+
+@router.get("/{league_id}/draft/available", response_model=list[AvailableItem])
+async def handle_draft_available(
+    league_id: int,
+    kind: AvailableKind | None = None,
+    event_number: int | None = None,
+    team_key: str | None = None,
+    q: str | None = None,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(get_current_user),
+) -> list[AvailableItem]:
+    try:
+        return await list_available(
+            session,
+            user,
+            league_id,
+            kind=kind,
+            event_number=event_number,
+            team_key=team_key,
+            q=q,
+        )
     except LeagueError as exc:
         _http_error(exc)
 

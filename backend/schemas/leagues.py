@@ -95,6 +95,29 @@ class DraftStateResponse(BaseModel):
     roster_size: int
 
 
+class AvailableKind(StrEnum):
+    SWIMMER = "swimmer"
+    RELAY = "relay"
+
+
+class AvailableEventSeed(BaseModel):
+    event_number: int
+    event_name: str
+    seed_time_cs: int | None
+    seed_rank: int | None
+
+
+class AvailableItem(BaseModel):
+    kind: AvailableKind
+    id: int
+    display_name: str
+    team_key: str
+    team_display: str
+    projected_points: float
+    events: list[AvailableEventSeed] | None
+    event: AvailableEventSeed | None
+
+
 class RosterPickResponse(BaseModel):
     pick_number: int
     picked_at: datetime
