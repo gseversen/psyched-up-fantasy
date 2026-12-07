@@ -42,7 +42,11 @@ from backend.services.league_service import (
     lock_league,
     require_membership,
 )
-from backend.services.projection_service import SeedEntry, seed_ranks_for_meet
+from backend.services.projection_service import (
+    SeedEntry,
+    TargetKind,
+    seed_ranks_for_meet,
+)
 
 
 def snake_drafter_user_id(draft_order: list[int], pick_number: int) -> int:
@@ -217,6 +221,17 @@ async def _available_pool(session: AsyncSession, league: League) -> list[Availab
             )
     items.sort(key=_pool_sort_key)
     return items
+
+
+async def choose_autopick(
+    session: AsyncSession, league: League
+) -> tuple[TargetKind, int] | None:
+    """The top of the available list, or None if nothing is left."""
+    pool = await _available_pool(session, league)
+    if not pool:
+        return None
+    best = pool[0]
+    return ("athlete" if best.kind == AvailableKind.SWIMMER else "relay", best.id)
 
 
 async def list_available(
